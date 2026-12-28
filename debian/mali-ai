@@ -1,0 +1,623 @@
+#!/usr/bin/env python3
+"""mali-ai - command line client for the Mali AI Workstation M4 server.
+
+The wrapper never accepts the Android token as a command-line argument.  It
+first reuses the Debian server-side session (POST /api/session), and if no
+session exists it reads ``MALI_ANDROID_TOKEN`` for a one-time exchange or asks
+for the token with a hidden getpass prompt.  The token is held by the Debian
+server in process memory, not by this process or its shell history.
+
+Commands::
+
+    mali-ai status
+    mali-ai models
+    mali-ai load [--model ID] [--gpu-layers N] [--context-length N] ...
+    mali-ai unload
+    mali-ai chat "prompt" [--file FILE_ID ...] [--no-stream]
+    mali-ai benchmark [--lengths 32,64,128] [--repeats 3] [--warmup 1]
+    mali-ai upload FILE
+    mali-ai logs [--limit 200]
+
+Use ``--json`` before a command for raw JSON output.  The Debian server URL
+comes from ``--url`` or ``MALI_WORKSTATION_URL`` (default
+``http://127.0.0.1:8766``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Optional
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+
+from mali_ai_client import (  # noqa: E402
+    MaliAIClient,
+    MaliAIError,
+    MaliSessionRequired,
+)
+
+
+def eprint(*args: Any) -> None:
+    print(*args, file=sys.stderr)
+
+
+def print_json(value: Any) -> None:
+    print(json.dumps(value, indent=2, ensure_ascii=False))
+
+
+def format_number(value: Any, digits: int = 3) -> str:
+    if isinstance(value, bool) or value is None:
+        return "n/a"
+    if isinstance(value, (int, float)):
+        if isinstance(value, int) or float(value).is_integer():
+            return str(int(value))
+        return f"{value:.{digits}f}"
+    return str(value)
+
+
+def print_request_id(client: MaliAIClient, request_id: Optional[str] = None) -> None:
+    rid = request_id or client.last_request_id
+    if rid:
+        print(f"Request ID: {rid}")
+
+
+def show_sources(sources: list, prefix: str = "Sources") -> None:
+    if not sources:
+        return
+    eprint(f"{prefix} ({len(sources)}):")
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        name = source.get("file_name") or "document"
+        line = (
+            f"  - {name} page {source.get('page')} chunk {source.get('chunk_index')}"
+            f" score {source.get('score')}"
+        )
+        heading = source.get("heading")
+        if heading:
+            line += f" [{heading}]"
+        eprint(line)
+
+
+def format_metrics(usage: Any = None, mali: Any = None) -> Optional[str]:
+    parts = []
+    if isinstance(usage, dict):
+        prompt_tokens = usage.get("prompt_tokens")
+        completion_tokens = usage.get("completion_tokens")
+        total_tokens = usage.get("total_tokens")
+        if any(value is not None for value in (prompt_tokens, completion_tokens, total_tokens)):
+            parts.append(
+                "tokens: "
+                f"prompt={format_number(prompt_tokens)} "
+                f"completion={format_number(completion_tokens)} "
+                f"total={format_number(total_tokens)}"
+            )
+    if isinstance(mali, dict):
+        timing = []
+        for label, key, suffix in (
+            ("prompt_eval", "prompt_eval_ms", "ms"),
+            ("ttft", "ttft_ms", "ms"),
+            ("generation", "generation_ms", "ms"),
+            ("total", "total_elapsed_ms", "ms"),
+        ):
+            value = mali.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                timing.append(f"{label}={format_number(value)}{suffix}")
+        speeds = []
+        for label, key in (
+            ("prompt", "prompt_tokens_per_second"),
+            ("generation", "generation_tokens_per_second"),
+        ):
+            value = mali.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                speeds.append(f"{label}={format_number(value, 2)} tok/s")
+        if speeds:
+            parts.append("speed: " + " ".join(speeds))
+        if timing:
+            parts.append("timing: " + " ".join(timing))
+        stop_reason = mali.get("stop_reason")
+        if stop_reason:
+            parts.append(f"stop_reason={stop_reason}")
+    return " | ".join(parts) if parts else None
+
+
+# -- commands -------------------------------------------------------------
+def cmd_status(client: MaliAIClient, args: argparse.Namespace) -> int:
+    data = client.engine_status()
+    if args.json:
+        print_json(data)
+        return 0
+    model = data.get("model_loaded") if isinstance(data, dict) else None
+    selected = data.get("model_selected") if isinstance(data, dict) else None
+    print(f"Service: {data.get('service')} {data.get('version')}")
+    print("Android: online")
+    print(f"State: {data.get('state')}")
+    print(f"Backend initialized: {data.get('backend_initialized')}")
+    print(f"Vulkan available: {data.get('vulkan_available')}")
+    if isinstance(selected, dict):
+        print(f"Selected model: {selected.get('name') or selected.get('id') or '-'}")
+    else:
+        print("Selected model: -")
+    if isinstance(model, dict):
+        print(f"Loaded model: {model.get('name') or model.get('id') or '-'}")
+        print(f"  architecture/quantization: {model.get('architecture')} / {model.get('quantization')}")
+        print(
+            "  GPU layers: "
+            f"requested={format_number(model.get('requested_gpu_layers'))} "
+            f"actual={format_number(model.get('actual_gpu_layers'))} "
+            f"total={format_number(model.get('total_layers'))}"
+        )
+        device = " ".join(
+            str(part)
+            for part in (
+                model.get("selected_backend"),
+                model.get("selected_device"),
+                model.get("selected_device_description"),
+            )
+            if part
+        )
+        print(f"  device: {device or 'n/a'}")
+        print(
+            f"  context={format_number(model.get('context_length'))} "
+            f"threads={format_number(model.get('threads'))} "
+            f"vulkan_required={model.get('require_vulkan')}"
+        )
+    else:
+        print("Loaded model: -")
+    print(f"Generation active: {data.get('generation_active')}")
+    print_request_id(client)
+    return 0
+
+
+def cmd_models(client: MaliAIClient, args: argparse.Namespace) -> int:
+    data = client.models()
+    if args.json:
+        print_json(data)
+        return 0
+    models = data.get("models") or []
+    print(f"Selected: {data.get('selected_model_id') or '-'}  Loaded: {data.get('loaded_model_id') or '-'}")
+    if not models:
+        print("No models registered. Select a GGUF model in the Android app.")
+    for model in models:
+        if not isinstance(model, dict):
+            continue
+        flags = []
+        if model.get("is_selected"):
+            flags.append("selected")
+        if model.get("is_loaded"):
+            flags.append("loaded")
+        flag_text = f" [{', '.join(flags)}]" if flags else ""
+        print(f"- {model.get('id')}{flag_text}")
+        print(f"  name: {model.get('name')}")
+        print(
+            f"  architecture={model.get('architecture')} "
+            f"quantization={model.get('quantization')} "
+            f"size={model.get('size')}"
+        )
+        print(
+            f"  total_layers={format_number(model.get('total_layers'))} "
+            f"recommended_gpu_layers={format_number(model.get('recommended_gpu_layers'))} "
+            f"max_gpu_layers={format_number(model.get('max_gpu_layers'))}"
+        )
+    print_request_id(client)
+    return 0
+
+
+def cmd_load(client: MaliAIClient, args: argparse.Namespace) -> int:
+    kwargs: dict[str, Any] = {}
+    for key, value in (
+        ("model_id", args.model),
+        ("gpu_layers", args.gpu_layers),
+        ("context_length", args.context_length),
+        ("batch_size", args.batch_size),
+        ("micro_batch_size", args.micro_batch_size),
+        ("threads", args.threads),
+        ("require_vulkan", args.require_vulkan),
+    ):
+        if value is not None:
+            kwargs[key] = value
+    data = client.load(**kwargs)
+    if args.json:
+        print_json(data)
+        return 0
+    model = data.get("model") or {}
+    runtime = data.get("runtime") or {}
+    print(f"State: {data.get('state')}")
+    print(f"Model: {model.get('name') or model.get('id') or '-'}")
+    print(
+        "GPU layers: "
+        f"requested={format_number(runtime.get('requested_gpu_layers'))} "
+        f"actual={format_number(runtime.get('actual_gpu_layers'))} "
+        f"loader_denominator={format_number(runtime.get('loader_denominator'))}"
+    )
+    print(
+        f"Device: {runtime.get('selected_backend')} "
+        f"{runtime.get('selected_device')} "
+        f"{runtime.get('selected_device_description') or ''}"
+    )
+    print(f"Load time: {format_number(data.get('load_ms'))} ms")
+    print_request_id(client)
+    return 0
+
+
+def cmd_unload(client: MaliAIClient, args: argparse.Namespace) -> int:
+    data = client.unload()
+    if args.json:
+        print_json(data)
+        return 0
+    print(f"State: {data.get('state')}")
+    print(f"Model loaded: {data.get('model_loaded') or 'none'}")
+    print_request_id(client)
+    return 0
+
+
+def cmd_chat(client: MaliAIClient, args: argparse.Namespace) -> int:
+    prompt = args.prompt
+    if prompt is None or prompt == "-":
+        if sys.stdin.isatty():
+            eprint('No prompt supplied. Use: mali-ai chat "your prompt"')
+            return 2
+        prompt = sys.stdin.read().strip()
+    elif not prompt.strip():
+        eprint("The prompt is empty.")
+        return 2
+    if not prompt or not prompt.strip():
+        eprint("The prompt is empty.")
+        return 2
+
+    messages: list[dict] = []
+    if args.system:
+        messages.append({"role": "system", "content": args.system})
+    messages.append({"role": "user", "content": prompt})
+
+    options: dict[str, Any] = {
+        "file_ids": args.file or None,
+        "top_k": args.top_k,
+    }
+    for key, value in (
+        ("max_tokens", args.max_tokens),
+        ("temperature", args.temperature),
+        ("seed", args.seed),
+    ):
+        if value is not None:
+            options[key] = value
+
+    stream = not args.no_stream and not args.json
+    if stream:
+        options["stream_options"] = {"include_usage": True}
+        stream_obj = client.chat(messages, stream=True, **options)
+        sources = stream_obj.sources
+        if args.file:
+            if stream_obj.retrieval == "none":
+                eprint("Retrieval: no relevant document chunks were found.")
+            else:
+                show_sources(sources)
+        elif sources:
+            show_sources(sources)
+        usage: Any = None
+        finish_reason: Any = None
+        received = False
+        try:
+            for event in stream_obj:
+                if not isinstance(event, dict):
+                    continue
+                choices = event.get("choices")
+                if isinstance(choices, list):
+                    for choice in choices:
+                        if not isinstance(choice, dict):
+                            continue
+                        if choice.get("finish_reason") is not None:
+                            finish_reason = choice.get("finish_reason")
+                        delta = choice.get("delta")
+                        if isinstance(delta, dict):
+                            content = delta.get("content")
+                            if isinstance(content, str) and content:
+                                sys.stdout.write(content)
+                                sys.stdout.flush()
+                                received = True
+                if event.get("usage"):
+                    usage = event.get("usage")
+        except KeyboardInterrupt:
+            try:
+                client.cancel_generation()
+            except Exception:
+                pass
+            eprint("\nCancelled.")
+            return 130
+        finally:
+            stream_obj.close()
+        if received:
+            print()
+        if finish_reason:
+            eprint(f"Finish reason: {finish_reason}")
+        metrics = format_metrics(usage, None)
+        if metrics:
+            eprint(metrics)
+        print_request_id(client, stream_obj.request_id)
+        return 0
+
+    result = client.chat(messages, stream=False, **options)
+    if args.json:
+        print_json(result)
+        return 0
+    print(result.get("answer", ""))
+    sources = result.get("sources") or []
+    if args.file and not sources:
+        eprint("Retrieval: no relevant document chunks were found.")
+    else:
+        show_sources(sources)
+    metrics = format_metrics(result.get("usage"), result.get("mali"))
+    if metrics:
+        eprint(metrics)
+    print_request_id(client)
+    return 0
+
+
+def _parse_lengths(raw: str) -> list[int]:
+    lengths = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            lengths.append(int(part))
+        except ValueError as exc:
+            raise ValueError(f"Invalid benchmark length: {part!r}") from exc
+    if not lengths:
+        raise ValueError("At least one benchmark length is required.")
+    return lengths
+
+
+def cmd_benchmark(client: MaliAIClient, args: argparse.Namespace) -> int:
+    lengths = _parse_lengths(args.lengths)
+    prompts = args.prompt or None
+    eprint(
+        "Running benchmark with warm-up and measured runs; this can take "
+        "several minutes on a phone and may warm the device."
+    )
+    result = client.benchmark(
+        lengths=lengths,
+        repeats=args.repeats,
+        warmup=args.warmup,
+        prompts=prompts,
+    )
+    if args.json:
+        print_json(result)
+        return 0
+    prompts_used = result.get("prompts") or []
+    print(f"Prompts: {len(prompts_used)}")
+    for index, prompt in enumerate(prompts_used, start=1):
+        shown = prompt if len(prompt) <= 100 else prompt[:100] + "…"
+        print(f"  {index}. {shown}")
+    model = result.get("model")
+    if isinstance(model, dict):
+        print(
+            f"Model: {model.get('name') or model.get('id')} "
+            f"({model.get('architecture')}, {model.get('quantization')})"
+        )
+    print(f"Warm-up runs per prompt/length (not measured): {result.get('warmup')}")
+    print(f"Measured repeats per prompt/length: {result.get('repeats')}")
+    print()
+    print(
+        "max_tokens | runs | median gen tok/s | median TTFT ms | "
+        "median prompt tok/s | median gen tokens | median total ms"
+    )
+    for entry in result.get("lengths") or []:
+        median = entry.get("median") or {}
+        print(
+            f"{entry.get('max_tokens'):>10} | {entry.get('runs'):>4} | "
+            f"{format_number(median.get('generation_tokens_per_second'), 3):>16} | "
+            f"{format_number(median.get('ttft_ms'), 1):>14} | "
+            f"{format_number(median.get('prompt_tokens_per_second'), 2):>19} | "
+            f"{format_number(median.get('generated_tokens'), 1):>16} | "
+            f"{format_number(median.get('total_elapsed_ms'), 1):>14}"
+        )
+        reasons = entry.get("finish_reasons") or []
+        if reasons:
+            print(f"  finish reasons: {', '.join(reasons)}")
+    note = result.get("note")
+    if note:
+        print(f"\n{note}")
+    print_request_id(client)
+    return 0
+
+
+def cmd_upload(client: MaliAIClient, args: argparse.Namespace) -> int:
+    data = client.upload(args.path, name=args.name)
+    if args.json:
+        print_json(data)
+        return 0
+    file = data.get("file") or {}
+    print(f"File ID: {file.get('id')}")
+    print(f"Name: {file.get('name')}")
+    print(f"Size: {file.get('size')}")
+    print(f"Kind/status: {file.get('kind')} / {file.get('status')}")
+    print(f"Pages/chunks: {file.get('page_count')} / {file.get('chunk_count')}")
+    error = file.get("error")
+    if error:
+        print(f"Extraction note: {error}")
+    print_request_id(client)
+    return 0
+
+
+def _format_timestamp(value: Any) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat(
+                timespec="seconds"
+            ).replace("+00:00", "Z")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return str(value)
+
+
+def cmd_logs(client: MaliAIClient, args: argparse.Namespace) -> int:
+    data = client.logs(limit=args.limit)
+    if args.json:
+        print_json(data)
+        return 0
+    logs = data.get("logs") or []
+    if not logs:
+        print("No log entries.")
+    for entry in logs:
+        if not isinstance(entry, dict):
+            continue
+        print(
+            f"{_format_timestamp(entry.get('ts'))} "
+            f"{str(entry.get('level') or ''):<7} "
+            f"{entry.get('message')}"
+        )
+    print_request_id(client)
+    return 0
+
+
+# -- argument parser and dispatch ----------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="mali-ai",
+        description=(
+            "Mali AI Workstation M4 command-line client. The Android token is "
+            "never accepted on the command line; use MALI_ANDROID_TOKEN or the "
+            "hidden interactive prompt."
+        ),
+    )
+    parser.add_argument(
+        "--url",
+        default=None,
+        help="Debian workstation URL (default: MALI_WORKSTATION_URL or http://127.0.0.1:8766)",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print raw JSON responses instead of formatted text",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("status", help="show Android engine state, model and device")
+    subparsers.add_parser("models", help="list registered models")
+
+    load_parser = subparsers.add_parser("load", help="load the selected or named model")
+    load_parser.add_argument("--model", default=None, help="model ID (default: currently selected)")
+    load_parser.add_argument("--gpu-layers", type=int, default=None, help="requested n_gpu_layers")
+    load_parser.add_argument("--context-length", type=int, default=None, help="context length")
+    load_parser.add_argument("--batch-size", type=int, default=None, help="batch size")
+    load_parser.add_argument("--micro-batch-size", type=int, default=None, help="micro-batch size")
+    load_parser.add_argument("--threads", type=int, default=None, help="CPU threads")
+    vulkan_group = load_parser.add_mutually_exclusive_group()
+    vulkan_group.add_argument(
+        "--require-vulkan",
+        dest="require_vulkan",
+        action="store_true",
+        default=None,
+        help="require Vulkan; fail rather than fall back",
+    )
+    vulkan_group.add_argument(
+        "--no-require-vulkan",
+        dest="require_vulkan",
+        action="store_false",
+        help="allow explicit CPU-only operation",
+    )
+
+    subparsers.add_parser("unload", help="unload the current model")
+
+    chat_parser = subparsers.add_parser("chat", help="send a prompt and stream the answer")
+    chat_parser.add_argument("prompt", nargs="?", default=None, help="prompt (use '-' or stdin to pipe)")
+    chat_parser.add_argument("--system", default=None, help="optional system message")
+    chat_parser.add_argument(
+        "--file",
+        action="append",
+        default=None,
+        metavar="FILE_ID",
+        help="document file ID to retrieve (repeatable)",
+    )
+    chat_parser.add_argument("--top-k", type=int, default=4, help="retrieval top_k (default 4)")
+    chat_parser.add_argument("--max-tokens", type=int, default=None, help="maximum generated tokens")
+    chat_parser.add_argument("--temperature", type=float, default=None, help="sampling temperature")
+    chat_parser.add_argument("--seed", type=int, default=None, help="sampling seed (-1 random)")
+    chat_parser.add_argument("--no-stream", action="store_true", help="wait for the full answer")
+
+    benchmark_parser = subparsers.add_parser(
+        "benchmark", help="run fixed prompts at multiple output lengths and report medians"
+    )
+    benchmark_parser.add_argument(
+        "--lengths", default="32,64,128", help="comma-separated max_tokens lengths (default 32,64,128)"
+    )
+    benchmark_parser.add_argument("--repeats", type=int, default=3, help="measured runs per length (default 3)")
+    benchmark_parser.add_argument("--warmup", type=int, default=1, help="warm-up runs per prompt/length (default 1)")
+    benchmark_parser.add_argument(
+        "--prompt",
+        action="append",
+        default=None,
+        help="fixed prompt to use (repeatable; default: built-in benchmark prompt)",
+    )
+
+    upload_parser = subparsers.add_parser("upload", help="upload a file to the Debian document library")
+    upload_parser.add_argument("path", help="local file to upload")
+    upload_parser.add_argument("--name", default=None, help="display name (default: local basename)")
+
+    logs_parser = subparsers.add_parser("logs", help="show redacted Android engine logs")
+    logs_parser.add_argument("--limit", type=int, default=200, help="maximum entries (default 200)")
+
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        client = MaliAIClient(base_url=args.url or None)
+    except ValueError as exc:
+        eprint(f"Error: {exc}")
+        return 2
+
+    try:
+        if args.command == "upload":
+            # The document library is Debian-local; no Android session is needed.
+            return cmd_upload(client, args)
+
+        # All remaining commands talk to Android through the Debian proxy.
+        client.ensure_android_session(prompt=True)
+        if args.command == "status":
+            return cmd_status(client, args)
+        if args.command == "models":
+            return cmd_models(client, args)
+        if args.command == "load":
+            return cmd_load(client, args)
+        if args.command == "unload":
+            return cmd_unload(client, args)
+        if args.command == "chat":
+            return cmd_chat(client, args)
+        if args.command == "benchmark":
+            return cmd_benchmark(client, args)
+        if args.command == "logs":
+            return cmd_logs(client, args)
+        parser.error(f"Unknown command: {args.command}")
+        return 2
+    except MaliSessionRequired as exc:
+        eprint(f"Session token required: {exc}")
+        return 2
+    except MaliAIError as exc:
+        eprint(f"Error: {exc}")
+        if exc.code == "ANDROID_UNAUTHORIZED":
+            eprint(
+                "The Android service may have restarted and rotated its token. "
+                "Run the command again and enter the current token from the Android app."
+            )
+        return 1
+    except ValueError as exc:
+        eprint(f"Error: {exc}")
+        return 2
+    except KeyboardInterrupt:
+        eprint("\nInterrupted.")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

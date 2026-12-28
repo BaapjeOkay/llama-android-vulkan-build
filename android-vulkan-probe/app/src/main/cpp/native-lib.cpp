@@ -487,6 +487,19 @@ struct BackendRuntime {
     decltype(&llama_batch_ext_set_pos) llamaBatchExtSetPos = nullptr;
     decltype(&llama_batch_ext_set_output_logits) llamaBatchExtSetOutputLogits = nullptr;
     decltype(&llama_process) llamaProcess = nullptr;
+    decltype(&llama_model_chat_template) llamaModelChatTemplate = nullptr;
+    decltype(&llama_chat_apply_template) llamaChatApplyTemplate = nullptr;
+    decltype(&llama_get_memory) llamaGetMemory = nullptr;
+    decltype(&llama_memory_clear) llamaMemoryClear = nullptr;
+    decltype(&llama_sampler_init_penalties) llamaSamplerInitPenalties = nullptr;
+    decltype(&llama_sampler_init_top_k) llamaSamplerInitTopK = nullptr;
+    decltype(&llama_sampler_init_top_p) llamaSamplerInitTopP = nullptr;
+    decltype(&llama_sampler_init_min_p) llamaSamplerInitMinP = nullptr;
+    decltype(&llama_sampler_init_temp) llamaSamplerInitTemp = nullptr;
+    decltype(&llama_sampler_init_dist) llamaSamplerInitDist = nullptr;
+    decltype(&llama_vocab_n_tokens) llamaVocabNTokens = nullptr;
+    decltype(&llama_vocab_is_control) llamaVocabIsControl = nullptr;
+    decltype(&llama_model_has_encoder) llamaModelHasEncoder = nullptr;
     decltype(&ggml_backend_load_all_from_path) ggmlBackendLoadAllFromPath = nullptr;
     decltype(&ggml_backend_load) ggmlBackendLoad = nullptr;
     decltype(&ggml_backend_reg_count) ggmlBackendRegCount = nullptr;
@@ -507,7 +520,19 @@ std::mutex gBackendLogMutex;
 std::deque<std::string> gBackendLogEntries;
 constexpr std::size_t kMaxBackendLogEntries = 4000;
 std::atomic<bool> gModelTestStopRequested{false};
+std::atomic<bool> gLegacyModelTestRunning{false};
+std::atomic<bool> gM4ModelLoaded{false};
 constexpr const char *kModelTestPrompt = "The capital of Japan is";
+
+struct LegacyModelTestGuard {
+    LegacyModelTestGuard() {
+        gLegacyModelTestRunning.store(true);
+    }
+
+    ~LegacyModelTestGuard() {
+        gLegacyModelTestRunning.store(false);
+    }
+};
 
 int androidLogPriority(enum ggml_log_level level) {
     switch (level) {
@@ -739,6 +764,45 @@ bool ensureBackendCoreLibraries(const std::string &libraryDir, std::string &erro
     gBackendRuntime.llamaProcess =
             resolveBackendSymbol<decltype(&llama_process)>(
                     gBackendRuntime.llamaLibrary, "llama_process", error);
+    gBackendRuntime.llamaModelChatTemplate =
+            resolveBackendSymbol<decltype(&llama_model_chat_template)>(
+                    gBackendRuntime.llamaLibrary, "llama_model_chat_template", error);
+    gBackendRuntime.llamaChatApplyTemplate =
+            resolveBackendSymbol<decltype(&llama_chat_apply_template)>(
+                    gBackendRuntime.llamaLibrary, "llama_chat_apply_template", error);
+    gBackendRuntime.llamaGetMemory =
+            resolveBackendSymbol<decltype(&llama_get_memory)>(
+                    gBackendRuntime.llamaLibrary, "llama_get_memory", error);
+    gBackendRuntime.llamaMemoryClear =
+            resolveBackendSymbol<decltype(&llama_memory_clear)>(
+                    gBackendRuntime.llamaLibrary, "llama_memory_clear", error);
+    gBackendRuntime.llamaSamplerInitPenalties =
+            resolveBackendSymbol<decltype(&llama_sampler_init_penalties)>(
+                    gBackendRuntime.llamaLibrary, "llama_sampler_init_penalties", error);
+    gBackendRuntime.llamaSamplerInitTopK =
+            resolveBackendSymbol<decltype(&llama_sampler_init_top_k)>(
+                    gBackendRuntime.llamaLibrary, "llama_sampler_init_top_k", error);
+    gBackendRuntime.llamaSamplerInitTopP =
+            resolveBackendSymbol<decltype(&llama_sampler_init_top_p)>(
+                    gBackendRuntime.llamaLibrary, "llama_sampler_init_top_p", error);
+    gBackendRuntime.llamaSamplerInitMinP =
+            resolveBackendSymbol<decltype(&llama_sampler_init_min_p)>(
+                    gBackendRuntime.llamaLibrary, "llama_sampler_init_min_p", error);
+    gBackendRuntime.llamaSamplerInitTemp =
+            resolveBackendSymbol<decltype(&llama_sampler_init_temp)>(
+                    gBackendRuntime.llamaLibrary, "llama_sampler_init_temp", error);
+    gBackendRuntime.llamaSamplerInitDist =
+            resolveBackendSymbol<decltype(&llama_sampler_init_dist)>(
+                    gBackendRuntime.llamaLibrary, "llama_sampler_init_dist", error);
+    gBackendRuntime.llamaVocabNTokens =
+            resolveBackendSymbol<decltype(&llama_vocab_n_tokens)>(
+                    gBackendRuntime.llamaLibrary, "llama_vocab_n_tokens", error);
+    gBackendRuntime.llamaVocabIsControl =
+            resolveBackendSymbol<decltype(&llama_vocab_is_control)>(
+                    gBackendRuntime.llamaLibrary, "llama_vocab_is_control", error);
+    gBackendRuntime.llamaModelHasEncoder =
+            resolveBackendSymbol<decltype(&llama_model_has_encoder)>(
+                    gBackendRuntime.llamaLibrary, "llama_model_has_encoder", error);
 
     gBackendRuntime.ggmlBackendLoadAllFromPath =
             resolveBackendSymbol<decltype(&ggml_backend_load_all_from_path)>(
@@ -816,6 +880,19 @@ bool ensureBackendCoreLibraries(const std::string &libraryDir, std::string &erro
             || !gBackendRuntime.llamaBatchExtSetPos
             || !gBackendRuntime.llamaBatchExtSetOutputLogits
             || !gBackendRuntime.llamaProcess
+            || !gBackendRuntime.llamaModelChatTemplate
+            || !gBackendRuntime.llamaChatApplyTemplate
+            || !gBackendRuntime.llamaGetMemory
+            || !gBackendRuntime.llamaMemoryClear
+            || !gBackendRuntime.llamaSamplerInitPenalties
+            || !gBackendRuntime.llamaSamplerInitTopK
+            || !gBackendRuntime.llamaSamplerInitTopP
+            || !gBackendRuntime.llamaSamplerInitMinP
+            || !gBackendRuntime.llamaSamplerInitTemp
+            || !gBackendRuntime.llamaSamplerInitDist
+            || !gBackendRuntime.llamaVocabNTokens
+            || !gBackendRuntime.llamaVocabIsControl
+            || !gBackendRuntime.llamaModelHasEncoder
             || !gBackendRuntime.ggmlBackendLoadAllFromPath
             || !gBackendRuntime.ggmlBackendLoad
             || !gBackendRuntime.ggmlBackendRegCount
@@ -1434,6 +1511,15 @@ std::string runModelTest(const std::string &nativeLibraryDir, int descriptor,
 
     std::lock_guard<std::recursive_mutex> lock(gBackendRuntime.mutex);
 
+    if (gM4ModelLoaded.load()) {
+        return modelTestFailureJson(
+                "The M4 engine has a loaded model; unload it before running the legacy M3 test.");
+    }
+    if (gLegacyModelTestRunning.load()) {
+        return modelTestFailureJson("A legacy M3 test is already running.");
+    }
+    LegacyModelTestGuard legacyTestGuard;
+
     FILE *modelFile = nullptr;
     llama_model *model = nullptr;
     llama_context *context = nullptr;
@@ -1827,6 +1913,58 @@ std::string runModelTest(const std::string &nativeLibraryDir, int descriptor,
     return modelTestJson(result);
 }
 
+#include "m4-runtime.inc"
+
+}  // namespace
+
+namespace {
+
+std::vector<std::string> jniStringArray(JNIEnv *environment, jobjectArray array) {
+    std::vector<std::string> values;
+    if (environment == nullptr || array == nullptr) {
+        return values;
+    }
+    const jsize count = environment->GetArrayLength(array);
+    values.reserve(static_cast<std::size_t>(count));
+    for (jsize index = 0; index < count; ++index) {
+        jstring element = static_cast<jstring>(
+                environment->GetObjectArrayElement(array, index));
+        if (environment->ExceptionCheck()) {
+            environment->ExceptionClear();
+            break;
+        }
+        std::string value;
+        if (element != nullptr) {
+            const char *chars = environment->GetStringUTFChars(element, nullptr);
+            if (chars != nullptr) {
+                value = chars;
+                environment->ReleaseStringUTFChars(element, chars);
+            } else if (environment->ExceptionCheck()) {
+                environment->ExceptionClear();
+            }
+            environment->DeleteLocalRef(element);
+        }
+        values.push_back(value);
+    }
+    return values;
+}
+
+std::string jniString(JNIEnv *environment, jstring value) {
+    if (environment == nullptr || value == nullptr) {
+        return std::string();
+    }
+    const char *chars = environment->GetStringUTFChars(value, nullptr);
+    if (chars == nullptr) {
+        if (environment->ExceptionCheck()) {
+            environment->ExceptionClear();
+        }
+        return std::string();
+    }
+    std::string result(chars);
+    environment->ReleaseStringUTFChars(value, chars);
+    return result;
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -1927,4 +2065,187 @@ Java_com_gabbar_malivulkanprobe_NativeBridge_resetStopModelTest(JNIEnv *, jclass
 extern "C" JNIEXPORT void JNICALL
 Java_com_gabbar_malivulkanprobe_NativeBridge_unloadModel(JNIEnv *, jclass) {
     gModelTestStopRequested.store(true);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_inspectModel(
+        JNIEnv *environment, jclass, jstring nativeLibraryDir, jint fileDescriptor,
+        jstring modelName) {
+    const std::string directory = jniString(environment, nativeLibraryDir);
+    const std::string name = jniString(environment, modelName);
+    try {
+        const std::string json = runtimeInspectModelJson(
+                directory, static_cast<int>(fileDescriptor), name);
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Model inspection exception: ") + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Model inspection exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_loadRuntimeModel(
+        JNIEnv *environment, jclass, jstring nativeLibraryDir, jint fileDescriptor,
+        jstring modelName, jint gpuLayers, jint contextLength, jint batchSize,
+        jint microBatchSize, jint threads, jboolean requireVulkan) {
+    const std::string directory = jniString(environment, nativeLibraryDir);
+    const std::string name = jniString(environment, modelName);
+    try {
+        const std::string json = runtimeLoadModelJson(
+                directory, static_cast<int>(fileDescriptor), name,
+                static_cast<int32_t>(gpuLayers),
+                static_cast<int32_t>(contextLength),
+                static_cast<int32_t>(batchSize),
+                static_cast<int32_t>(microBatchSize),
+                static_cast<int32_t>(threads),
+                requireVulkan != JNI_FALSE);
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Model load exception: ") + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Model load exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_unloadRuntimeModel(
+        JNIEnv *environment, jclass) {
+    try {
+        const std::string json = runtimeUnloadModelJson();
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Model unload exception: ") + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Model unload exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_applyChatTemplate(
+        JNIEnv *environment, jclass, jobjectArray rolesArray,
+        jobjectArray contentsArray, jboolean addAssistant) {
+    const std::vector<std::string> roles = jniStringArray(environment, rolesArray);
+    const std::vector<std::string> contents = jniStringArray(environment, contentsArray);
+    try {
+        const std::string json = runtimeApplyChatTemplateJson(
+                roles, contents, addAssistant != JNI_FALSE);
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Chat template exception: ") + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Chat template exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_beginGeneration(
+        JNIEnv *environment, jclass, jstring prompt, jint maxTokens, jint topK,
+        jfloat topP, jfloat minP, jfloat temperature, jlong seed,
+        jint repeatLastN, jfloat repeatPenalty) {
+    const std::string promptText = jniString(environment, prompt);
+    try {
+        const std::string json = runtimeBeginGenerationJson(
+                promptText, static_cast<int32_t>(maxTokens),
+                static_cast<int32_t>(topK), topP, minP, temperature,
+                static_cast<int64_t>(seed), static_cast<int32_t>(repeatLastN),
+                repeatPenalty);
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Generation begin exception: ")
+                + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Generation begin exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_nextToken(
+        JNIEnv *environment, jclass) {
+    try {
+        const std::string json = runtimeNextTokenJson();
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Generation step exception: ")
+                + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Generation step exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_cancelGeneration(
+        JNIEnv *environment, jclass) {
+    try {
+        const std::string json = runtimeCancelGenerationJson();
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Generation cancel exception: ")
+                + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Generation cancel exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_resetRuntimeContext(
+        JNIEnv *environment, jclass) {
+    try {
+        const std::string json = runtimeResetContextJson();
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Context reset exception: ")
+                + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Context reset exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_getNativeLogs(
+        JNIEnv *environment, jclass, jint limit) {
+    try {
+        const std::string json = runtimeGetLogsJson(static_cast<int32_t>(limit));
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", std::string("Log fetch exception: ") + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        const std::string json = runtimeUnsupportedJson(
+                "NATIVE_EXCEPTION", "Log fetch exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
 }

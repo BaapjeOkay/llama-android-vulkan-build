@@ -1,5 +1,15 @@
 # llama-android-vulkan-build
 
+> **M4 Mali AI Workstation:** this repository also contains the Android-native
+> persistent inference engine/API and the optional Debian 13 workstation.
+> Start with [docs/M4_INSTALL.md](docs/M4_INSTALL.md),
+> [docs/M4_ARCHITECTURE.md](docs/M4_ARCHITECTURE.md),
+> [docs/M4_API.md](docs/M4_API.md), [docs/M4_TESTS.md](docs/M4_TESTS.md),
+> [docs/M4_BENCHMARK.md](docs/M4_BENCHMARK.md),
+> [docs/M4_TROUBLESHOOTING.md](docs/M4_TROUBLESHOOTING.md) and
+> [docs/M4_FEATURES.md](docs/M4_FEATURES.md). M1/M2/M3 proof and the pinned
+> llama.cpp b11913 Android libraries are preserved.
+
 Cross-compiled **llama.cpp (b11913)** for **Android arm64** with a **working Vulkan (GPU)**
 backend, targeting **Mali-G77** (MediaTek Dimensity 1200-AI / MT6893, OnePlus Nord 2 5G).
 

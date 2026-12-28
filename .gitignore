@@ -1,0 +1,17 @@
+# M4 local runtime data, credentials and artifacts. Never commit these.
+m4_workspace/
+.env
+.env.*
+*.token
+*.secret
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+uploads/
+models/
+indexes/
+conversations/
+local.properties
+__pycache__/
+*.pyc

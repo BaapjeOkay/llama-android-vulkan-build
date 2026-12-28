@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="mali-csrf" content="{{CSRF_TOKEN}}">
+  <title>Mali AI Workstation</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">M</div>
+      <div class="brand-text">
+        <h1>Mali AI Workstation</h1>
+        <p id="mode-tagline" class="tagline">Detecting mode…</p>
+      </div>
+    </div>
+    <div class="header-meta" aria-label="Connection and engine summary">
+      <span id="header-conn" class="pill pill-muted">Connection: …</span>
+      <span id="header-engine" class="pill pill-muted">Engine: …</span>
+      <span id="header-model" class="pill pill-muted">No model</span>
+      <button id="header-copy-token" type="button" class="btn btn-small btn-ghost" hidden>Copy token</button>
+    </div>
+  </header>
+
+  <section id="session-banner" class="session-banner" aria-label="Debian to Android session" hidden>
+    <div class="session-banner-head">
+      <div>
+        <h2>Debian ↔ Android connection</h2>
+        <p id="session-summary" class="hint" role="status" aria-live="polite">Checking session…</p>
+      </div>
+      <span id="session-chip" class="badge badge-muted">Checking</span>
+    </div>
+
+    <form id="session-form" class="session-form" hidden>
+      <label for="session-token">Android session token</label>
+      <div class="inline-form">
+        <input id="session-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the current token from the Android app">
+        <button id="session-connect" type="submit" class="btn btn-primary">Connect</button>
+      </div>
+      <p class="hint">The token is sent once to the Debian server and kept in server memory. This page clears the field after submission and never stores the token in localStorage, cookies or URLs.</p>
+    </form>
+
+    <div id="session-actions" class="button-row" hidden>
+      <button id="session-disconnect" type="button" class="btn btn-danger-ghost">Disconnect</button>
+      <button id="session-change-token" type="button" class="btn btn-ghost">Replace token</button>
+    </div>
+    <p id="session-error" class="error-text" role="alert" hidden></p>
+  </section>
+
+  <div id="global-alert" class="global-alert" role="alert" hidden>
+    <span id="global-alert-text"></span>
+    <button id="global-alert-dismiss" type="button" class="btn btn-small btn-ghost">Dismiss</button>
+  </div>
+
+  <nav id="tabs" class="tabs" role="tablist" aria-label="Workstation sections">
+    <button id="tab-overview" class="tab" type="button" role="tab" aria-controls="panel-overview" aria-selected="true" tabindex="0" data-tab="overview">Overview</button>
+    <button id="tab-chat" class="tab" type="button" role="tab" aria-controls="panel-chat" aria-selected="false" tabindex="-1" data-tab="chat">Chat</button>
+    <button id="tab-models" class="tab" type="button" role="tab" aria-controls="panel-models" aria-selected="false" tabindex="-1" data-tab="models">Models</button>
+    <button id="tab-runtime" class="tab" type="button" role="tab" aria-controls="panel-runtime" aria-selected="false" tabindex="-1" data-tab="runtime">Runtime</button>
+    <button id="tab-performance" class="tab" type="button" role="tab" aria-controls="panel-performance" aria-selected="false" tabindex="-1" data-tab="performance">Performance</button>
+    <button id="tab-documents" class="tab" type="button" role="tab" aria-controls="panel-documents" aria-selected="false" tabindex="-1" data-tab="documents" hidden>Documents</button>
+    <button id="tab-retrieval" class="tab" type="button" role="tab" aria-controls="panel-retrieval" aria-selected="false" tabindex="-1" data-tab="retrieval" hidden>Retrieval</button>
+    <button id="tab-benchmark" class="tab" type="button" role="tab" aria-controls="panel-benchmark" aria-selected="false" tabindex="-1" data-tab="benchmark">Benchmark</button>
+    <button id="tab-api" class="tab" type="button" role="tab" aria-controls="panel-api" aria-selected="false" tabindex="-1" data-tab="api">API &amp; clients</button>
+    <button id="tab-logs" class="tab" type="button" role="tab" aria-controls="panel-logs" aria-selected="false" tabindex="-1" data-tab="logs">Logs</button>
+    <button id="tab-settings" class="tab" type="button" role="tab" aria-controls="panel-settings" aria-selected="false" tabindex="-1" data-tab="settings">Settings</button>
+  </nav>
+
+  <main id="main" class="main">
+    <p id="sr-status" class="visually-hidden" role="status" aria-live="polite"></p>
+
+    <!-- ============================ OVERVIEW ============================ -->
+    <section id="panel-overview" class="panel" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
+      <div class="section-head">
+        <div>
+          <h2>Overview</h2>
+          <p class="subtitle">Live state of the local inference engine.</p>
+        </div>
+        <button id="ov-refresh" type="button" class="btn btn-ghost">Refresh</button>
+      </div>
+
+      <p id="ov-error" class="error-text" role="alert" hidden></p>
+
+      <div class="stat-grid">
+        <article class="stat-card">
+          <span class="stat-label">Engine state</span>
+          <span id="ov-state" class="stat-value">—</span>
+          <span id="ov-state-note" class="stat-note"></span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Backend / Vulkan</span>
+          <span id="ov-backend" class="stat-value">—</span>
+          <span id="ov-backend-note" class="stat-note"></span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">GPU device</span>
+          <span id="ov-gpu" class="stat-value">—</span>
+          <span id="ov-gpu-note" class="stat-note"></span>
+        </article>
+        <article class="stat-card">
+          <span class="stat-label">Current model</span>
+          <span id="ov-model" class="stat-value">—</span>
+          <span id="ov-model-note" class="stat-note"></span>
+        </article>
+      </div>
+
+      <section class="card">
+        <h3>Quick actions</h3>
+        <div class="button-row">
+          <button id="ov-unload" type="button" class="btn btn-ghost">Unload model</button>
+          <button id="ov-reset" type="button" class="btn btn-ghost">Reset context</button>
+          <button id="ov-cancel" type="button" class="btn btn-danger-ghost">Cancel generation</button>
+          <button id="ov-new-chat" type="button" class="btn btn-ghost">New chat</button>
+          <button id="ov-open-models" type="button" class="btn btn-ghost">Model manager</button>
+        </div>
+        <p id="ov-actions-note" class="hint"></p>
+      </section>
+
+      <section class="card">
+        <h3>Connection and service</h3>
+        <dl id="ov-connection" class="kv"></dl>
+      </section>
+    </section>
+
+    <!-- ============================== CHAT ============================== -->
+    <section id="panel-chat" class="panel" role="tabpanel" aria-labelledby="tab-chat" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Chat</h2>
+          <p class="subtitle">Incremental streaming from the loaded local model.</p>
+        </div>
+        <button id="chat-new" type="button" class="btn btn-ghost">New chat</button>
+      </div>
+
+      <p id="chat-conn-note" class="notice" hidden></p>
+
+      <div class="chat-layout">
+        <section class="card chat-main">
+          <header class="chat-topbar">
+            <div class="chat-model-line">
+              <span class="label">Model</span>
+              <span id="chat-model" class="chip">No model</span>
+            </div>
+            <div class="button-row">
+              <button id="chat-export" type="button" class="btn btn-small btn-ghost">Export</button>
+              <button id="chat-clear" type="button" class="btn btn-small btn-ghost">Clear</button>
+            </div>
+          </header>
+
+          <div id="chat-empty" class="empty-state">
+            <p>No messages yet.</p>
+            <p class="hint">Load a model in <strong>Models</strong>, then send a prompt. Responses stream here as they are generated.</p>
+          </div>
+          <div id="chat-messages" class="messages" role="log" aria-label="Conversation messages"></div>
+
+          <p id="chat-status" class="status-line" role="status" aria-live="polite"></p>
+          <p id="chat-error" class="error-text" role="alert" hidden></p>
+
+          <form id="chat-form" class="chat-composer" novalidate>
+            <div id="android-attach" class="attach-box" hidden>
+              <span class="label">Plain-text attachment (read in this browser)</span>
+              <div class="button-row">
+                <label class="btn btn-small btn-ghost file-button" for="chat-file">Attach text file</label>
+                <input id="chat-file" type="file" accept=".txt,.md,.markdown,.csv,.tsv,.json,.log,.yaml,.yml,.xml,text/*" hidden>
+                <button id="android-attach-clear" type="button" class="btn btn-small btn-ghost" hidden>Remove attachment</button>
+              </div>
+              <span id="android-attach-name" class="hint">No file attached.</span>
+              <p id="chat-attach-msg" class="hint" role="status" aria-live="polite"></p>
+              <p class="hint">Only plain-text files are read locally in the Android app. PDFs and other formats are not processed here — use the Debian workstation for those.</p>
+            </div>
+
+            <div id="debian-attach" class="attach-box" hidden>
+              <span class="label">Documents for retrieval (Debian)</span>
+              <div id="chat-file-list" class="check-list"></div>
+              <label for="chat-retrieval-topk" class="field-inline">Retrieval chunks (top_k)
+                <input id="chat-retrieval-topk" type="number" min="1" max="50" step="1" value="4" inputmode="numeric">
+              </label>
+              <p id="chat-file-note" class="hint">Selected files are sent as file_ids. The Debian server retrieves relevant chunks and prepends them with source citations; no retrieval runs when nothing is selected.</p>
+            </div>
+
+            <label class="visually-hidden" for="chat-input">Message</label>
+            <textarea id="chat-input" rows="3" placeholder="Write a message…" autocomplete="off"></textarea>
+
+            <div class="form-grid compact">
+              <label for="chat-max-tokens">Max tokens
+                <input id="chat-max-tokens" type="number" min="1" max="2048" step="1" value="256" inputmode="numeric">
+              </label>
+              <label for="chat-temperature">Temperature
+                <input id="chat-temperature" type="number" min="0" max="2" step="0.05" value="0.7" inputmode="decimal">
+              </label>
+              <label for="chat-seed">Seed (-1 = random)
+                <input id="chat-seed" type="number" min="-1" step="1" value="-1" inputmode="numeric">
+              </label>
+            </div>
+
+            <details id="chat-advanced" class="advanced">
+              <summary>Advanced sampling</summary>
+              <div class="form-grid compact">
+                <label for="chat-top-p">Top P
+                  <input id="chat-top-p" type="number" min="0" max="1" step="0.05" value="0.9" inputmode="decimal">
+                </label>
+                <label for="chat-top-k">Top K (sampling)
+                  <input id="chat-top-k" type="number" min="0" max="1000" step="1" value="40" inputmode="numeric">
+                </label>
+                <label for="chat-min-p">Min P
+                  <input id="chat-min-p" type="number" min="0" max="1" step="0.01" value="0" inputmode="decimal">
+                </label>
+                <label for="chat-repeat-penalty">Repeat penalty
+                  <input id="chat-repeat-penalty" type="number" min="0.5" max="2" step="0.05" value="1.1" inputmode="decimal">
+                </label>
+                <label for="chat-repeat-last-n">Repeat last n
+                  <input id="chat-repeat-last-n" type="number" min="0" max="2048" step="1" value="64" inputmode="numeric">
+                </label>
+              </div>
+              <p id="chat-advanced-note" class="hint"></p>
+            </details>
+
+            <div class="composer-buttons">
+              <button id="chat-send" type="submit" class="btn btn-primary">Send</button>
+              <button id="chat-stop" type="button" class="btn btn-danger" hidden>Stop</button>
+            </div>
+            <p id="chat-reason" class="hint"></p>
+          </form>
+        </section>
+
+        <aside class="card chat-history-card">
+          <details id="chat-history-details" open>
+            <summary>Conversation history <span id="chat-history-count" class="badge badge-muted">0</span></summary>
+            <div id="chat-history" class="history-list"></div>
+            <p id="chat-history-note" class="hint"></p>
+          </details>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============================= MODELS ============================= -->
+    <section id="panel-models" class="panel" role="tabpanel" aria-labelledby="tab-models" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Models</h2>
+          <p class="subtitle">Registered GGUF models, load options and runtime offload.</p>
+        </div>
+        <button id="models-refresh" type="button" class="btn btn-ghost">Refresh</button>
+      </div>
+
+      <p id="models-error" class="error-text" role="alert" hidden></p>
+
+      <div class="card">
+        <h3>Model actions</h3>
+        <div class="button-row">
+          <button id="models-pick" type="button" class="btn btn-primary" hidden>Select GGUF via SAF</button>
+          <button id="models-unload" type="button" class="btn btn-danger-ghost">Unload loaded model</button>
+        </div>
+        <p id="models-pick-note" class="hint"></p>
+        <div id="models-current" class="current-model"></div>
+      </div>
+
+      <section class="card">
+        <h3>Registered models <span id="models-count" class="badge badge-muted hidden-badge"></span></h3>
+        <div id="models-list" class="list"></div>
+        <p id="models-list-empty" class="hint" hidden>No models registered.</p>
+      </section>
+
+      <form id="load-form" class="card" novalidate>
+        <h3>Load settings</h3>
+        <p id="load-selected-name" class="chip">No model selected</p>
+        <p id="load-reload-warning" class="notice notice-warn" hidden></p>
+        <p id="load-reason" class="hint"></p>
+
+        <fieldset class="fieldset">
+          <legend>GPU layers (NGL)</legend>
+          <div class="field-inline-wrap">
+            <label for="load-gpu-layers">GPU layers
+              <input id="load-gpu-layers" type="number" min="0" step="1" value="0" inputmode="numeric">
+            </label>
+            <label for="load-gpu-slider" class="visually-hidden">GPU layers slider</label>
+            <input id="load-gpu-slider" type="range" min="0" max="0" step="1" value="0">
+          </div>
+          <div id="load-presets" class="preset-row" role="group" aria-label="GPU layer presets"></div>
+          <p id="load-ngl-note" class="hint"></p>
+          <p id="load-policy" class="hint"></p>
+        </fieldset>
+
+        <div class="form-grid">
+          <label for="load-context">Context length (256–8192)
+            <input id="load-context" type="number" min="256" max="8192" step="1" value="2048" inputmode="numeric" list="load-context-presets">
+          </label>
+          <label for="load-batch">Batch size (1–512, ≤ context)
+            <input id="load-batch" type="number" min="1" max="512" step="1" value="128" inputmode="numeric">
+          </label>
+          <label for="load-micro-batch">Micro-batch (1–batch)
+            <input id="load-micro-batch" type="number" min="1" max="512" step="1" value="64" inputmode="numeric">
+          </label>
+          <label for="load-threads">CPU threads (1–8)
+            <input id="load-threads" type="number" min="1" max="8" step="1" value="4" inputmode="numeric">
+          </label>
+        </div>
+        <datalist id="load-context-presets">
+          <option value="512"></option>
+          <option value="1024"></option>
+          <option value="2048"></option>
+          <option value="4096"></option>
+          <option value="8192"></option>
+        </datalist>
+
+        <label class="check-row">
+          <input id="load-require-vulkan" type="checkbox" checked>
+          <span>Require Vulkan (fail clearly instead of falling back to CPU)</span>
+        </label>
+        <p id="load-vulkan-note" class="hint"></p>
+
+        <div class="button-row">
+          <button id="load-submit" type="submit" class="btn btn-primary">Load model</button>
+        </div>
+        <p id="load-error" class="error-text" role="alert" hidden></p>
+        <p id="load-success" class="success-text" role="status" hidden></p>
+      </form>
+    </section>
+
+    <!-- ============================= RUNTIME ============================ -->
+    <section id="panel-runtime" class="panel" role="tabpanel" aria-labelledby="tab-runtime" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Runtime</h2>
+          <p class="subtitle">Authoritative backend, Vulkan device and layer offload reported by the engine.</p>
+        </div>
+        <button id="runtime-refresh" type="button" class="btn btn-ghost">Refresh</button>
+      </div>
+      <p id="runtime-error" class="error-text" role="alert" hidden></p>
+
+      <section class="card">
+        <h3>Engine state</h3>
+        <dl id="runtime-state" class="kv"></dl>
+      </section>
+
+      <section class="card">
+        <h3>GPU and Vulkan</h3>
+        <dl id="runtime-gpu" class="kv"></dl>
+        <div id="runtime-devices" class="device-list"></div>
+      </section>
+
+      <section class="card">
+        <h3>Layer offload</h3>
+        <dl id="runtime-offload" class="kv"></dl>
+        <p id="runtime-layer-note" class="hint"></p>
+      </section>
+
+      <section class="card">
+        <h3>Runtime configuration</h3>
+        <dl id="runtime-config" class="kv"></dl>
+      </section>
+
+      <section class="card">
+        <h3>Load evidence</h3>
+        <p id="runtime-evidence-note" class="hint"></p>
+        <div id="runtime-evidence"></div>
+      </section>
+    </section>
+
+    <!-- =========================== PERFORMANCE ========================== -->
+    <section id="panel-performance" class="panel" role="tabpanel" aria-labelledby="tab-performance" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Performance</h2>
+          <p class="subtitle">Live rolling view and final whole-generation averages.</p>
+        </div>
+        <button id="perf-refresh" type="button" class="btn btn-ghost">Refresh</button>
+      </div>
+      <p id="perf-error" class="error-text" role="alert" hidden></p>
+      <p id="perf-updated" class="hint"></p>
+
+      <p class="notice">“Live rolling” speed is measured while a generation is still running and will change. “Final average” is the whole-generation result for the last completed request. Prompt evaluation is excluded from both generation-speed figures.</p>
+
+      <section class="card">
+        <h3>Live generation <span id="perf-live-badge" class="badge badge-muted">Idle</span></h3>
+        <dl id="perf-active" class="kv"></dl>
+        <p id="perf-active-note" class="hint"></p>
+      </section>
+
+      <section class="card">
+        <h3>Last completed request <span class="badge badge-info">Final average</span></h3>
+        <dl id="perf-last" class="kv"></dl>
+        <details class="advanced">
+          <summary>Request configuration and runtime</summary>
+          <div id="perf-last-config"></div>
+        </details>
+        <p id="perf-memory" class="hint"></p>
+      </section>
+
+      <section class="card">
+        <h3>Source</h3>
+        <dl id="perf-source" class="kv"></dl>
+        <p class="hint">Thermal and temperature readings are not exposed by this API edition and are intentionally not displayed rather than invented.</p>
+      </section>
+    </section>
+
+    <!-- ============================ DOCUMENTS =========================== -->
+    <section id="panel-documents" class="panel" role="tabpanel" aria-labelledby="tab-documents" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Documents</h2>
+          <p class="subtitle">Debian workstation document library. Original files are preserved.</p>
+        </div>
+        <button id="docs-refresh" type="button" class="btn btn-ghost">Refresh</button>
+      </div>
+      <p id="docs-error" class="error-text" role="alert" hidden></p>
+
+      <section class="card">
+        <h3>Upload</h3>
+        <form id="docs-upload-form" class="upload-form">
+          <label for="docs-files">One or more files (max 25 MB each)</label>
+          <input id="docs-files" type="file" multiple>
+          <div class="button-row">
+            <button id="docs-upload" type="submit" class="btn btn-primary">Upload files</button>
+          </div>
+        </form>
+        <p id="docs-upload-note" class="hint" role="status" aria-live="polite"></p>
+        <p class="hint">Uploads are streamed to the Debian server with the original bytes and filename preserved. Supported extraction: TXT, Markdown, CSV/TSV, JSON, LOG, HTML/XML/YAML, and text PDFs when the Debian server has pypdf. DOCX/XLSX, scanned PDFs and OCR are not supported; embedded macros and scripts are never executed.</p>
+      </section>
+
+      <section class="card">
+        <h3>Library <span id="docs-count" class="badge badge-muted hidden-badge"></span></h3>
+        <p id="docs-selection-summary" class="hint"></p>
+        <div id="docs-list" class="list"></div>
+        <p id="docs-empty" class="hint" hidden>No documents uploaded.</p>
+      </section>
+    </section>
+
+    <!-- ============================ RETRIEVAL =========================== -->
+    <section id="panel-retrieval" class="panel" role="tabpanel" aria-labelledby="tab-retrieval" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Retrieval</h2>
+          <p class="subtitle">Debian-only page-aware chunk search with source provenance.</p>
+        </div>
+        <button id="retrieval-refresh" type="button" class="btn btn-ghost">Refresh files</button>
+      </div>
+      <p id="retrieval-error" class="error-text" role="alert" hidden></p>
+
+      <form id="retrieval-form" class="card" novalidate>
+        <label for="retrieval-query">Query</label>
+        <textarea id="retrieval-query" rows="2" placeholder="Search extracted document chunks…"></textarea>
+        <div class="form-grid compact">
+          <label for="retrieval-topk">Top K (1–20)
+            <input id="retrieval-topk" type="number" min="1" max="20" step="1" value="4" inputmode="numeric">
+          </label>
+        </div>
+        <fieldset class="fieldset">
+          <legend>Files (select in Documents or here)</legend>
+          <div id="retrieval-file-list" class="check-list"></div>
+          <p class="hint">If no files are selected, retrieval searches all processed documents.</p>
+        </fieldset>
+        <div class="button-row">
+          <button id="retrieval-search" type="submit" class="btn btn-primary">Search</button>
+        </div>
+      </form>
+
+      <section class="card">
+        <h3>Results</h3>
+        <p id="retrieval-summary" class="hint" role="status" aria-live="polite"></p>
+        <div class="button-row">
+          <button id="retrieval-select-all" type="button" class="btn btn-small btn-ghost" hidden>Attach all result files to chat</button>
+        </div>
+        <div id="retrieval-results" class="list"></div>
+      </section>
+    </section>
+
+    <!-- ============================ BENCHMARK =========================== -->
+    <section id="panel-benchmark" class="panel" role="tabpanel" aria-labelledby="tab-benchmark" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Benchmark</h2>
+          <p class="subtitle">Client-side, repeatable, fixed-prompt measurement through the real engine.</p>
+        </div>
+        <span id="bench-status" class="badge badge-muted">Idle</span>
+      </div>
+
+      <p class="notice notice-warn">This benchmark sends real non-streaming requests. It can take many minutes and heat the phone; thermal throttling changes results. Runs with fewer than 16 generated tokens are shown but marked too short and excluded from medians. Never treat a two-token reply as a performance benchmark.</p>
+
+      <form id="bench-form" class="card" novalidate>
+        <h3>Configuration</h3>
+        <fieldset class="fieldset">
+          <legend>Output lengths (max_tokens)</legend>
+          <label class="check-row"><input id="bench-len-32" type="checkbox" checked><span>32 tokens</span></label>
+          <label class="check-row"><input id="bench-len-64" type="checkbox" checked><span>64 tokens</span></label>
+          <label class="check-row"><input id="bench-len-128" type="checkbox" checked><span>128 tokens</span></label>
+        </fieldset>
+        <fieldset class="fieldset">
+          <legend>Fixed prompts</legend>
+          <div id="bench-prompts" class="check-list"></div>
+        </fieldset>
+        <label for="bench-repeats">Repeats per combination (1–5, default safe is 1)
+          <input id="bench-repeats" type="number" min="1" max="5" step="1" value="1" inputmode="numeric">
+        </label>
+        <p id="bench-estimate" class="hint"></p>
+        <p id="bench-reason" class="hint"></p>
+        <div class="button-row">
+          <button id="bench-start" type="submit" class="btn btn-primary">Start benchmark</button>
+          <button id="bench-cancel" type="button" class="btn btn-danger" hidden>Cancel benchmark</button>
+        </div>
+        <p id="bench-error" class="error-text" role="alert" hidden></p>
+      </form>
+
+      <section class="card">
+        <h3>Fixed prompt text</h3>
+        <p class="hint">The warm-up prompt and all fixed prompts are listed here so results are reproducible and documented. Every measured request uses temperature 0 (greedy decoding) and no document retrieval.</p>
+        <ol id="bench-prompt-list" class="prompt-list"></ol>
+      </section>
+
+      <section class="card">
+        <h3>Results</h3>
+        <p id="bench-progress" class="status-line" role="status" aria-live="polite"></p>
+        <div id="bench-results" class="list"></div>
+      </section>
+    </section>
+
+    <!-- =============================== API ============================== -->
+    <section id="panel-api" class="panel" role="tabpanel" aria-labelledby="tab-api" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>API and local clients</h2>
+          <p class="subtitle">Concise route reference for this M4 engine. This is an OpenAI-compatible subset, not full OpenAI compatibility.</p>
+        </div>
+      </div>
+
+      <section class="card">
+        <h3>Token boundary</h3>
+        <p>Browser origin: <code id="api-base-url"></code>. Mode: <span id="api-mode-note"></span>.</p>
+        <p>In Debian mode this page never receives the Android bearer token after it is submitted. The token is sent once to <code>POST /api/session</code> and held only in Debian server process memory. Debian adds <code>Authorization: Bearer …</code> when proxying allowlisted Android routes. Never put the token in a URL, query string, page source or localStorage.</p>
+        <p>In Android WebView mode the page talks to the same-origin engine directly and reads the app-owned token through <code>window.MaliBridge.getToken()</code> for request headers only.</p>
+      </section>
+
+      <section class="card">
+        <h3>Android engine routes</h3>
+        <p class="hint">All are proxied by Debian on the same path. Bearer auth is required on the engine; the browser never sends it in Debian mode. <code>GET/POST /v1/models</code> and <code>POST /v1/chat/completions</code> are the documented OpenAI-compatible subset routes.</p>
+        <ul class="route-list">
+          <li><code>GET /health</code><span>Service, M1/M2 fields and engine summary</span></li>
+          <li><code>GET /api/v1/status</code><span>Authoritative state, loaded runtime and settings</span></li>
+          <li><code>GET /api/v1/devices</code><span>Vulkan/CPU device evidence and selection</span></li>
+          <li><code>GET /api/v1/models</code><span>Registered models, metadata, presets</span></li>
+          <li><code>GET /api/v1/models/current</code><span>Selected and loaded model</span></li>
+          <li><code>POST /api/v1/models/select</code><span>Select/register a model; clearing requires no active model</span></li>
+          <li><code>POST /api/v1/models/load</code><span>Load with validated NGL/context/batch/threads/Vulkan options</span></li>
+          <li><code>POST /api/v1/models/unload</code><span>Unload safely</span></li>
+          <li><code>POST /api/v1/chat/completions</code><span>Chat with optional incremental SSE stream</span></li>
+          <li><code>POST /api/v1/generate</code><span>Raw prompt generation</span></li>
+          <li><code>POST /api/v1/generation/cancel</code><span>Request cancellation of the active generation</span></li>
+          <li><code>POST /api/v1/context/reset</code><span>Reset the native context</span></li>
+          <li><code>GET /api/v1/performance</code><span>Live rolling and final metrics</span></li>
+          <li><code>GET /api/v1/diagnostics</code><span>Curated, redacted support summary</span></li>
+          <li><code>GET /api/v1/logs?limit=200</code><span>Bounded, redacted log tail</span></li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <h3>Debian-only routes</h3>
+        <ul class="route-list">
+          <li><code>GET /api/session/status</code><span>Configured state, Android state, CSRF token</span></li>
+          <li><code>POST /api/session</code><span>Submit the Android token once; stored in server memory</span></li>
+          <li><code>DELETE /api/session</code><span>Clear the Debian-held token</span></li>
+          <li><code>POST /api/debian/upload?name=…</code><span>Streamed upload (alias: <code>/api/upload</code>)</span></li>
+          <li><code>GET /api/debian/files</code><span>Document library metadata</span></li>
+          <li><code>GET /api/debian/files/{id}</code><span>Metadata plus extracted pages</span></li>
+          <li><code>GET /api/debian/files/{id}/download</code><span>Original bytes</span></li>
+          <li><code>POST /api/debian/files/{id}/process</code><span>Re-extract and re-chunk</span></li>
+          <li><code>POST /api/debian/files/{id}/rename</code><span>Safe display-name update</span></li>
+          <li><code>DELETE /api/debian/files/{id}?delete_original=false|true</code><span>Delete derived data; original only with explicit confirmation</span></li>
+          <li><code>DELETE /api/debian/files/{id}/chunks</code><span>Delete derived index data only</span></li>
+          <li><code>GET /api/debian/retrieval?q=…&amp;file_ids=…&amp;top_k=4</code><span>Chunks with file/page/score provenance</span></li>
+          <li><code>POST /api/debian/chat</code><span>Retrieval-grounded chat; SSE plus <code>X-Mali-Sources</code> / <code>X-Mali-Retrieval</code></span></li>
+          <li><code>GET/POST /api/debian/conversations</code><span>Server-side conversation records</span></li>
+          <li><code>GET/DELETE /api/debian/conversations/{id}</code><span>Load or delete a record</span></li>
+        </ul>
+        <p class="hint">State-changing browser requests require <code>X-CSRF-Token</code>; the browser reads it from the page meta tag and refreshes it from <code>/api/session/status</code>. GET requests do not need it. Loopback CLI clients may send <code>X-Mali-CLI: 1</code> without an Origin header, per the contract.</p>
+      </section>
+
+      <section class="card">
+        <h3>Supported OpenAI-compatible subset</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th scope="col">Field</th><th scope="col">Support</th></tr></thead>
+            <tbody>
+              <tr><td><code>model</code></td><td>Omitted, <code>current</code>, or the loaded model id/name</td></tr>
+              <tr><td><code>messages</code></td><td>1–200 messages; roles system/user/assistant; string content or text parts</td></tr>
+              <tr><td><code>temperature</code></td><td>0–2; 0 = greedy deterministic</td></tr>
+              <tr><td><code>top_p</code>, <code>top_k</code>, <code>min_p</code></td><td>Supported sampling controls</td></tr>
+              <tr><td><code>repeat_penalty</code>, <code>repeat_last_n</code></td><td>Supported sampling controls</td></tr>
+              <tr><td><code>max_tokens</code></td><td>1–2048; must fit the loaded context</td></tr>
+              <tr><td><code>stop</code></td><td>Up to 8 strings, each ≤ 128 characters</td></tr>
+              <tr><td><code>stream</code>, <code>stream_options.include_usage</code></td><td>Incremental SSE with standard chunks and <code>[DONE]</code></td></tr>
+              <tr><td><code>seed</code></td><td>-1 random, or 0–4294967295</td></tr>
+              <tr><td>Not supported</td><td><code>n</code> other than 1, frequency/presence penalties, logit_bias, tools/function calling, image/audio content parts, JSON schema</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="hint">Streaming detailed timings are available from <code>/api/v1/performance</code>; non-streaming responses include a <code>mali</code> metrics extension. No non-standard frames are inserted into the SSE stream.</p>
+      </section>
+
+      <section class="card">
+        <h3>CLI and local client notes</h3>
+        <p>If the Debian-side <code>mali-ai</code> CLI is installed, it uses the Debian server and its server-side session. Never pass the Android token as a command-line argument; use the CLI’s secure prompt or configure the session once through this page.</p>
+        <pre id="api-cli-snippet" class="pre"></pre>
+        <p>A local Python client should also go through the Debian server. Submit the Android token only with <code>POST /api/session</code> (or configure it in the browser), never embed it in a request URL or source file. Loopback clients use <code>X-Mali-CLI: 1</code> in place of the browser CSRF header.</p>
+        <pre id="api-python-snippet" class="pre"></pre>
+        <p class="hint">The OpenAI subset is only as complete as that table states. Do not assume tools, vision, audio, embeddings or full OpenAI compatibility are available.</p>
+      </section>
+    </section>
+
+    <!-- ============================== LOGS ============================== -->
+    <section id="panel-logs" class="panel" role="tabpanel" aria-labelledby="tab-logs" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Logs and diagnostics</h2>
+          <p class="subtitle">Bounded, redacted content from the engine through Debian (or direct in Android mode).</p>
+        </div>
+        <div class="button-row">
+          <button id="logs-refresh" type="button" class="btn btn-ghost">Refresh</button>
+          <button id="logs-legacy" type="button" class="btn btn-ghost" hidden>Open legacy diagnostics</button>
+        </div>
+      </div>
+      <p class="hint">The engine and proxy redact bearer tokens, authorization headers and raw content URIs. Logs, diagnostics and model output are untrusted text and are rendered here as text only.</p>
+      <p id="logs-error" class="error-text" role="alert" hidden></p>
+
+      <section class="card">
+        <h3>Logs <span id="logs-count" class="badge badge-muted hidden-badge"></span></h3>
+        <div id="logs-list" class="log-list"></div>
+      </section>
+
+      <section class="card">
+        <h3>Diagnostics JSON</h3>
+        <pre id="diagnostics-output" class="pre">Not loaded.</pre>
+      </section>
+    </section>
+
+    <!-- ============================ SETTINGS ============================ -->
+    <section id="panel-settings" class="panel" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Settings and about</h2>
+          <p class="subtitle">Connection, versions, capability honesty and restart policy.</p>
+        </div>
+        <button id="settings-refresh" type="button" class="btn btn-ghost">Refresh</button>
+      </div>
+
+      <section class="card">
+        <h3>Connection</h3>
+        <dl id="settings-connection" class="kv"></dl>
+        <div class="button-row">
+          <button id="settings-session-manage" type="button" class="btn btn-ghost" hidden>Manage Debian session</button>
+          <button id="settings-disconnect" type="button" class="btn btn-danger-ghost" hidden>Disconnect Debian session</button>
+          <button id="settings-service-start" type="button" class="btn btn-ghost" hidden>Start / restart Android service</button>
+          <button id="settings-service-stop" type="button" class="btn btn-danger-ghost" hidden>Stop Android service</button>
+        </div>
+        <p id="settings-connection-note" class="hint"></p>
+      </section>
+
+      <section id="settings-android-token" class="card" hidden>
+        <h3>Android engine token</h3>
+        <p class="hint">The token belongs to the Android app. This page may display and copy it, but never writes it to localStorage, cookies, or URLs, and only sends it as an Authorization header on same-origin engine requests.</p>
+        <pre id="android-token" class="pre token-box">Hidden — press Reveal token</pre>
+        <div class="button-row">
+          <button id="settings-token-copy" type="button" class="btn btn-primary">Copy token</button>
+          <button id="settings-token-reveal" type="button" class="btn btn-ghost">Reveal token</button>
+          <button id="settings-legacy" type="button" class="btn btn-ghost">Open legacy diagnostics</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h3>Versions</h3>
+        <dl id="settings-versions" class="kv"></dl>
+      </section>
+
+      <section class="card">
+        <h3>Capabilities</h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th scope="col">Capability</th><th scope="col">State</th><th scope="col">Notes</th></tr></thead>
+            <tbody>
+              <tr><td>Local text chat and streamed output</td><td><span class="badge badge-ok">Working</span></td><td>Through the Android Vulkan runtime; requires a loaded model.</td></tr>
+              <tr><td>Persistent model select/load/unload</td><td><span class="badge badge-ok">Working</span></td><td>SAF registration is done in the Android app; this UI selects/loads registered models via the API.</td></tr>
+              <tr><td>GPU layer (NGL) control</td><td><span class="badge badge-ok">Working</span></td><td>Numeric, slider and model-derived presets when reported. Clicking Load while a model is loaded asks for confirmation and unloads before reloading. Vulkan-required and explicit CPU-only are supported by the API.</td></tr>
+              <tr><td>Real runtime and performance metrics</td><td><span class="badge badge-ok">Working</span></td><td>TTFT, prompt speed, generation speed, tokens and elapsed times come from the engine. Missing memory/thermal values are shown as unavailable, never invented.</td></tr>
+              <tr><td>Conversation history and export</td><td><span class="badge badge-ok">Working</span></td><td>Android mode uses localStorage; Debian mode uses server-side records.</td></tr>
+              <tr><td>Plain-text attachment (Android)</td><td><span class="badge badge-ok">Working</span></td><td>Read in the browser and included in the prompt; size-limited. Other formats are sent to the Debian workstation workflow instead of being faked.</td></tr>
+              <tr><td>Document extraction and retrieval (Debian)</td><td><span class="badge badge-warn">Partial</span></td><td>Text formats and text PDFs when pypdf is installed; DOCX/XLSX unsupported; scanned PDFs are identified; no OCR. Availability depends on the Debian server and its parser dependencies.</td></tr>
+              <tr><td>Page-aware retrieval provenance</td><td><span class="badge badge-ok">Working</span></td><td>Debian only: file, page, chunk, score and snippet are shown. No relevant chunks is reported explicitly.</td></tr>
+              <tr><td>Repeatable client-side benchmark</td><td><span class="badge badge-ok">Working</span></td><td>Fixed prompts, warm-up, 32/64/128-token settings, median of valid runs, cancel support. Client-side only; thermal conditions are uncontrolled and short runs are excluded.</td></tr>
+              <tr><td>OpenAI-compatible API</td><td><span class="badge badge-warn">Partial</span></td><td>Documented subset only: no tools/function calling, vision, audio, embeddings, n&gt;1 or logit_bias.</td></tr>
+              <tr><td>Embeddings / reranking</td><td><span class="badge badge-err">Unavailable</span></td><td>Not implemented and not advertised.</td></tr>
+              <tr><td>Vision / audio input or output</td><td><span class="badge badge-err">Unavailable</span></td><td>Text-only unless a verified pipeline is added; metadata tokens alone do not count.</td></tr>
+              <tr><td>Tools / function calling / structured JSON</td><td><span class="badge badge-err">Unavailable</span></td><td>No unrestricted shell/agent tools are exposed.</td></tr>
+              <tr><td>OCR / DOCX / XLSX extraction</td><td><span class="badge badge-err">Unavailable</span></td><td>Image-only PDFs are reported as having no extractable text; OCR would need an explicit implementation.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="hint">This table describes the implemented M4 contract; live availability and the current state are shown at the top of the page and in the connection panel. Nothing here should be read as a promise of full OpenAI or general multimodal support.</p>
+      </section>
+
+      <section class="card">
+        <h3>Persistence and restart policy</h3>
+        <ul class="policy-list">
+          <li>Android model selection, registry and per-model settings persist in Android SharedPreferences. The model is not auto-loaded after a service restart unless an explicitly tested opt-in exists (not enabled by default).</li>
+          <li>Android service restart regenerates the session token and starts with no model loaded; the selected model remains selected. Enter the new token in the Debian connection panel if Debian reports <code>ANDROID_UNAUTHORIZED</code>.</li>
+          <li>Browser refresh and Debian restart do not affect the Android loaded model. Debian reads authoritative state from <code>GET /api/v1/status</code>.</li>
+          <li>The Debian-held Android token is intentionally not persisted; it is cleared on Debian restart and must be re-entered. It exists only in Debian process memory.</li>
+          <li>Android mode conversation history is stored in this WebView’s localStorage. Debian mode history is stored by the Debian server via <code>/api/debian/conversations</code> and survives browser refresh.</li>
+          <li>If the Android process dies, the engine reports the model unloaded on the next successful service start. M4 does not claim otherwise.</li>
+          <li>Document originals and derived pages/chunks are kept in Debian-configured workspace storage. Deleting derived data does not delete the original unless the delete operation explicitly confirms deletion of the original.</li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <h3>About</h3>
+        <p><strong>Mali AI Workstation</strong> — Milestone 4. One Android-native local inference engine with two clients: the standalone Android app and this optional Debian workstation browser UI.</p>
+        <p class="hint">Vanilla HTML, CSS and JavaScript. No external CDN, framework, fonts, telemetry or cloud inference. Work offline after installation. Model capabilities depend on the selected GGUF and the engine build; this interface deliberately reports unavailable states rather than faking them.</p>
+      </section>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <div id="modal-root" class="modal-root" hidden>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title"></h2>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <noscript>
+    <p class="noscript">Mali AI Workstation needs JavaScript enabled to talk to the local engine. No external resources are required.</p>
+  </noscript>
+
+  <script src="app.js"></script>
+</body>
+</html>

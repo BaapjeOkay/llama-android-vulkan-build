@@ -44,7 +44,8 @@ public final class ProbeService extends Service {
     private static final int REQUESTED_GPU_LAYERS = 8;
     private static final int MAX_TOKENS = 64;
 
-    private HealthServer healthServer;
+    private EngineHttpServer apiServer;
+    private RuntimeManager runtimeManager;
     private ExecutorService probeExecutor;
     private final AtomicBoolean probeInFlight = new AtomicBoolean(false);
     private final AtomicBoolean modelTestInFlight = new AtomicBoolean(false);
@@ -70,9 +71,11 @@ public final class ProbeService extends Service {
         ProbeState.modelTestRunning = false;
         ProbeState.modelTestStopRequested = false;
 
+        runtimeManager = RuntimeManager.getInstance(this);
+        runtimeManager.onServiceStart();
         try {
-            healthServer = new HealthServer(ProbeState.token);
-            healthServer.start();
+            apiServer = new EngineHttpServer(this, ProbeState.token, runtimeManager);
+            apiServer.start();
             ProbeState.serverRunning = true;
         } catch (IOException e) {
             ProbeState.serverRunning = false;
@@ -107,7 +110,7 @@ public final class ProbeService extends Service {
     }
 
     private void showForegroundNotification() {
-        Intent launchIntent = new Intent(this, MainActivity.class);
+        Intent launchIntent = new Intent(this, EngineActivity.class);
         launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent contentIntent = PendingIntent.getActivity(
                 this,
@@ -116,8 +119,8 @@ public final class ProbeService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("Mali Vulkan Probe running")
-                .setContentText("HTTP 127.0.0.1:18080 - token shown in app")
+                .setContentTitle("Mali AI Workstation engine running")
+                .setContentText("Local API 127.0.0.1:18080 - token shown in app")
                 .setSmallIcon(R.drawable.ic_stat_probe)
                 .setContentIntent(contentIntent)
                 .setOngoing(true)
@@ -193,6 +196,13 @@ public final class ProbeService extends Service {
         }
         if (modelUri == null || modelUri.isEmpty()) {
             ProbeState.modelTestError = "No model URI was provided";
+            return;
+        }
+        if (runtimeManager != null && runtimeManager.isBusyForLegacyTest()) {
+            String message = "The M4 engine has a loaded model or active request. "
+                    + "Unload it in the AI Workstation screen before running the legacy M3 test.";
+            ProbeState.modelTestError = message;
+            ProbeState.modelTestResult = ModelTestResult.failure(message, null);
             return;
         }
         if (!modelTestInFlight.compareAndSet(false, true)) {
@@ -319,9 +329,9 @@ public final class ProbeService extends Service {
     @Override
     public void onDestroy() {
         destroyed = true;
-        if (healthServer != null) {
-            healthServer.stop();
-            healthServer = null;
+        if (apiServer != null) {
+            apiServer.stop();
+            apiServer = null;
         }
         try {
             NativeBridge.requestStopModelTest();
@@ -330,6 +340,9 @@ public final class ProbeService extends Service {
         }
         if (probeExecutor != null) {
             probeExecutor.shutdownNow();
+        }
+        if (runtimeManager != null) {
+            runtimeManager.shutdownBlocking(10000);
         }
         try {
             NativeBridge.shutdownBackend();
