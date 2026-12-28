@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build-apk:
@@ -30,6 +31,29 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-35 build-tools;35.0.0 cmake;3.22.1'
+
+      - name: Download existing llama.cpp build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: llama-android-arm64-vulkan
+          run-id: 52214338555
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: prebuilt-llama
+
+      - name: Fetch llama.cpp b11913 source for headers (no rebuild)
+        run: |
+          git clone --depth 1 --branch b11913 https://github.com/ggml-org/llama.cpp.git llama-src
+          echo "LLAMA_SRC_DIR=$PWD/llama-src" >> "$GITHUB_ENV"
+
+      - name: Stage prebuilt llama.cpp libraries
+        run: |
+          mkdir -p android-vulkan-probe/app/src/main/jniLibs/arm64-v8a
+          tar -xzf prebuilt-llama/llama-android-arm64-vulkan.tar.gz \
+            -C android-vulkan-probe/app/src/main/jniLibs/arm64-v8a \
+            ./libllama.so ./libggml.so ./libggml-base.so ./libggml-cpu.so ./libggml-vulkan.so
+          ls -lh android-vulkan-probe/app/src/main/jniLibs/arm64-v8a
+          sha256sum android-vulkan-probe/app/src/main/jniLibs/arm64-v8a/lib*.so
 
       - name: Download Android NDK r27c
         run: |
@@ -60,15 +84,17 @@ jobs:
             "$APKSIGNER" verify --verbose "$APK"
           fi
           mkdir -p dist
-          cp "$APK" dist/mali-vulkan-probe-debug.apk
+          cp "$APK" dist/mali-vulkan-probe-m2-debug.apk
           cd dist
-          sha256sum mali-vulkan-probe-debug.apk > mali-vulkan-probe-debug.apk.sha256
+          sha256sum mali-vulkan-probe-m2-debug.apk > mali-vulkan-probe-m2-debug.apk.sha256
           ls -l
-          cat mali-vulkan-probe-debug.apk.sha256
+          cat mali-vulkan-probe-m2-debug.apk.sha256
+          echo '=== packaged native libraries ==='
+          unzip -l mali-vulkan-probe-m2-debug.apk | grep 'lib/arm64-v8a/' || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mali-vulkan-probe-m1-debug-apk
+          name: mali-vulkan-probe-m2-debug-apk
           path: dist/
           retention-days: 30

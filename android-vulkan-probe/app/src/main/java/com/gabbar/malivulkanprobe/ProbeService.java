@@ -33,11 +33,14 @@ public final class ProbeService extends Service {
     private ExecutorService probeExecutor;
     private final AtomicBoolean probeInFlight = new AtomicBoolean(false);
     private volatile boolean destroyed;
+    private String nativeLibraryDir;
 
     @Override
     public void onCreate() {
         super.onCreate();
         destroyed = false;
+        nativeLibraryDir = getApplicationInfo().nativeLibraryDir;
+        ProbeState.nativeLibraryDir = nativeLibraryDir;
         createNotificationChannel();
 
         ProbeState.token = newToken();
@@ -45,6 +48,7 @@ public final class ProbeService extends Service {
         ProbeState.serverRunning = false;
         ProbeState.serverError = null;
         ProbeState.result = null;
+        ProbeState.backendResult = null;
         ProbeState.probeRunning = false;
         ProbeState.lastError = null;
 
@@ -110,6 +114,7 @@ public final class ProbeService extends Service {
         }
         ProbeState.probeRunning = true;
         ProbeState.result = null;
+        ProbeState.backendResult = null;
         ProbeState.lastError = null;
         try {
             probeExecutor.execute(this::runProbe);
@@ -122,20 +127,33 @@ public final class ProbeService extends Service {
 
     private void runProbe() {
         try {
-            String json = NativeBridge.probeVulkan();
-            ProbeResult result = ProbeResult.parse(json);
-            if (!destroyed) {
-                ProbeState.result = result;
-                if (result.topError != null && !result.topError.isEmpty()) {
-                    ProbeState.lastError = result.topError;
+            try {
+                String json = NativeBridge.probeVulkan();
+                ProbeResult result = ProbeResult.parse(json);
+                if (!destroyed) {
+                    ProbeState.result = result;
+                    if (result.topError != null && !result.topError.isEmpty()) {
+                        ProbeState.lastError = result.topError;
+                    }
+                }
+            } catch (Throwable error) {
+                Log.e(TAG, "Native Vulkan probe failed", error);
+                if (!destroyed) {
+                    String message = "Native Vulkan probe failed: " + error;
+                    ProbeState.result = ProbeResult.failure(message, null);
+                    ProbeState.lastError = message;
                 }
             }
-        } catch (Throwable error) {
-            Log.e(TAG, "Native probe failed", error);
+
             if (!destroyed) {
-                String message = "Native probe failed: " + error;
-                ProbeState.result = ProbeResult.failure(message, null);
-                ProbeState.lastError = message;
+                try {
+                    String backendJson = NativeBridge.probeBackend(nativeLibraryDir);
+                    ProbeState.backendResult = BackendResult.parse(backendJson);
+                } catch (Throwable error) {
+                    Log.e(TAG, "Native backend probe failed", error);
+                    ProbeState.backendResult = BackendResult.failure(
+                            "Native backend probe failed: " + error, null);
+                }
             }
         } finally {
             ProbeState.probeRunning = false;
@@ -166,6 +184,11 @@ public final class ProbeService extends Service {
             healthServer.stop();
             healthServer = null;
         }
+        try {
+            NativeBridge.shutdownBackend();
+        } catch (Throwable error) {
+            Log.w(TAG, "Native backend shutdown failed", error);
+        }
         if (probeExecutor != null) {
             probeExecutor.shutdownNow();
         }
@@ -174,6 +197,8 @@ public final class ProbeService extends Service {
         ProbeState.token = null;
         ProbeState.serverError = null;
         ProbeState.result = null;
+        ProbeState.backendResult = null;
+        ProbeState.nativeLibraryDir = null;
         ProbeState.probeRunning = false;
         ProbeState.lastError = null;
         super.onDestroy();

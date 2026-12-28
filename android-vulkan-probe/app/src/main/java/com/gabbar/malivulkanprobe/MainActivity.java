@@ -27,8 +27,11 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView serviceStatusView;
     private TextView tokenView;
+    private TextView backendSummaryView;
+    private TextView backendLogsView;
     private TextView probeView;
     private TextView rawView;
+    private TextView rawBackendView;
     private Button startButton;
     private Button stopButton;
     private Button rerunButton;
@@ -65,7 +68,7 @@ public final class MainActivity extends Activity {
 
         addText(root, "Mali Vulkan Probe", 23f, true, false);
         addText(root,
-                "Milestone 1 feasibility gate. Start the foreground service, then test "
+                "Milestone 1 + 2 feasibility gate. Start the foreground service, then test "
                         + "GET http://127.0.0.1:18080/health from Andronix with "
                         + "Authorization: Bearer <token>. The token is regenerated each time "
                         + "the service starts and is never put in shared storage.",
@@ -92,12 +95,23 @@ public final class MainActivity extends Activity {
         tokenView = addText(root, "(service not running)", 14f, false, true);
         tokenView.setTextIsSelectable(true);
 
+        addText(root, "Milestone 2 - llama.cpp Vulkan backend", 17f, true, false);
+        backendSummaryView = addText(root, "No backend result yet.", 14f, false, true);
+
+        addText(root, "GGML backend logs", 14f, true, false);
+        backendLogsView = addText(root, "", 11f, false, true);
+        backendLogsView.setTextIsSelectable(true);
+
         addText(root, "Vulkan probe results", 17f, true, false);
         probeView = addText(root, "No probe result yet.", 14f, false, true);
 
         addText(root, "Raw native result", 14f, true, false);
         rawView = addText(root, "", 11f, false, true);
         rawView.setTextIsSelectable(true);
+
+        addText(root, "Raw backend result", 14f, true, false);
+        rawBackendView = addText(root, "", 11f, false, true);
+        rawBackendView.setTextIsSelectable(true);
     }
 
     private TextView addText(LinearLayout parent, String text, float sizeSp,
@@ -212,6 +226,8 @@ public final class MainActivity extends Activity {
         String lastError = ProbeState.lastError;
         boolean probeRunning = ProbeState.probeRunning;
         ProbeResult result = ProbeState.result;
+        BackendResult backendResult = ProbeState.backendResult;
+        String nativeLibraryDir = ProbeState.nativeLibraryDir;
 
         StringBuilder status = new StringBuilder();
         status.append("Service: ").append(running ? "RUNNING" : "STOPPED");
@@ -244,6 +260,21 @@ public final class MainActivity extends Activity {
         setTextIfChanged(probeView, probe.toString());
         setTextIfChanged(rawView, result != null && result.rawJson != null
                 ? result.rawJson : "");
+
+        StringBuilder backendSummary = new StringBuilder();
+        if (probeRunning) {
+            backendSummary.append("Backend probe running...\n");
+        }
+        if (backendResult != null) {
+            backendSummary.append(formatBackend(result, backendResult, nativeLibraryDir));
+        } else if (!probeRunning) {
+            backendSummary.append("No backend result yet.\n");
+        }
+        setTextIfChanged(backendSummaryView, backendSummary.toString());
+        setTextIfChanged(backendLogsView, formatBackendLogs(backendResult));
+        setTextIfChanged(rawBackendView,
+                backendResult != null && backendResult.rawJson != null
+                        ? backendResult.rawJson : "");
     }
 
     private static String formatResult(ProbeResult result) {
@@ -306,6 +337,97 @@ public final class MainActivity extends Activity {
 
     private static String yesNo(boolean value) {
         return value ? "YES" : "NO";
+    }
+
+    private static String passFail(boolean value) {
+        return value ? "PASS" : "FAIL";
+    }
+
+    private static String formatBackend(ProbeResult androidResult, BackendResult backend,
+                                        String nativeLibraryDir) {
+        boolean androidProbePass = androidResult != null
+                && androidResult.loaderOk
+                && androidResult.instanceOk
+                && androidResult.enumerationOk
+                && androidResult.maliG615Mc2Identified;
+        boolean maliBackendMatch = backend.matchesMaliDevice(androidResult);
+        String offload = "UNKNOWN";
+        if (backend.gpuOffloadSupported != null) {
+            offload = backend.gpuOffloadSupported ? "YES" : "NO";
+        }
+
+        StringBuilder out = new StringBuilder();
+        out.append("Android Vulkan probe: ").append(passFail(androidProbePass)).append('\n');
+        out.append("llama.cpp libraries loaded: ").append(passFail(backend.librariesLoaded))
+                .append('\n');
+        out.append("GGML backend plugin loaded: ").append(passFail(backend.vulkanPluginLoaded))
+                .append(" (Vulkan=").append(yesNo(backend.vulkanPluginLoaded))
+                .append(", CPU=").append(yesNo(backend.cpuPluginLoaded)).append(")\n");
+        out.append("Vulkan GGML device enumerated: ")
+                .append(passFail(backend.vulkanDeviceEnumerated)).append('\n');
+        out.append("Mali device/backend match: ").append(passFail(maliBackendMatch)).append('\n');
+        out.append("GPU offload support reported: ").append(offload).append('\n');
+        out.append("nativeLibraryDir: ")
+                .append(nativeLibraryDir == null ? "(unknown)" : nativeLibraryDir).append('\n');
+
+        if (backend.librariesError != null && !backend.librariesError.isEmpty()) {
+            out.append("Libraries error: ").append(backend.librariesError).append('\n');
+        }
+        if (backend.error != null && !backend.error.isEmpty()) {
+            out.append("Backend error: ").append(backend.error).append('\n');
+        }
+        if (!backend.registryNames.isEmpty()) {
+            out.append("GGML backend registries: ")
+                    .append(String.join(", ", backend.registryNames)).append('\n');
+        }
+
+        out.append("GGML backend devices:\n");
+        if (backend.devices.isEmpty()) {
+            out.append("  none\n");
+        } else {
+            for (int index = 0; index < backend.devices.size(); index++) {
+                BackendResult.Device device = backend.devices.get(index);
+                out.append("  [").append(index).append("] backend=").append(device.registry)
+                        .append(" name=").append(device.name)
+                        .append(" description=").append(device.description).append('\n');
+                out.append("      type=").append(device.type)
+                        .append(" memory_free=").append(device.memoryFree)
+                        .append(" (").append(formatBytes(device.memoryFree)).append(")")
+                        .append(" memory_total=").append(device.memoryTotal)
+                        .append(" (").append(formatBytes(device.memoryTotal)).append(")")
+                        .append(" vulkan=").append(device.vulkan).append('\n');
+            }
+        }
+        return out.toString();
+    }
+
+    private static String formatBackendLogs(BackendResult backend) {
+        if (backend == null || backend.logs.isEmpty()) {
+            return "(no backend logs yet)";
+        }
+        int start = Math.max(0, backend.logs.size() - 80);
+        StringBuilder out = new StringBuilder();
+        for (int index = start; index < backend.logs.size(); index++) {
+            if (index > start) {
+                out.append('\n');
+            }
+            out.append(backend.logs.get(index));
+        }
+        return out.toString();
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 0) {
+            return "unknown";
+        }
+        double value = bytes;
+        String[] units = {"B", "KiB", "MiB", "GiB", "TiB"};
+        int unit = 0;
+        while (value >= 1024.0 && unit < units.length - 1) {
+            value /= 1024.0;
+            unit++;
+        }
+        return String.format(java.util.Locale.US, "%.1f %s", value, units[unit]);
     }
 
     private static void setTextIfChanged(TextView view, String text) {

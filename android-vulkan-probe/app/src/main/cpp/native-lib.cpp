@@ -1,6 +1,8 @@
 #define VK_NO_PROTOTYPES
 
 #include <vulkan/vulkan.h>
+#include <llama.h>
+#include <ggml-backend.h>
 
 #include <android/log.h>
 #include <dlfcn.h>
@@ -8,10 +10,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <exception>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -344,6 +349,497 @@ std::string failureJson(const std::string &message) {
     return probeJson(data);
 }
 
+struct BackendDeviceReport {
+    std::string registry;
+    std::string name;
+    std::string description;
+    std::string type;
+    uint64_t memoryFree = 0;
+    uint64_t memoryTotal = 0;
+    bool vulkan = false;
+};
+
+struct BackendData {
+    bool librariesLoaded = false;
+    std::string librariesError;
+    bool backendLoadCalled = false;
+    bool backendInitialized = false;
+    bool pluginsLoaded = false;
+    bool vulkanPluginLoaded = false;
+    bool cpuPluginLoaded = false;
+    std::vector<std::string> registryNames;
+    bool vulkanDeviceEnumerated = false;
+    std::vector<BackendDeviceReport> devices;
+    bool gpuOffloadKnown = false;
+    bool gpuOffloadSupported = false;
+    std::string error;
+    std::string nativeLibraryDir;
+    std::vector<std::string> logs;
+};
+
+using BackendDevTypeFn = enum ggml_backend_dev_type (*)(ggml_backend_dev_t);
+
+struct BackendRuntime {
+    std::mutex mutex;
+    void *baseLibrary = nullptr;
+    void *ggmlLibrary = nullptr;
+    void *llamaLibrary = nullptr;
+    bool librariesLoaded = false;
+    bool logCallbackSet = false;
+    bool backendInitialized = false;
+    bool backendLoadCalled = false;
+
+    decltype(&llama_backend_init) llamaBackendInit = nullptr;
+    decltype(&llama_backend_free) llamaBackendFree = nullptr;
+    decltype(&llama_supports_gpu_offload) llamaSupportsGpuOffload = nullptr;
+    decltype(&llama_log_set) llamaLogSet = nullptr;
+    decltype(&ggml_backend_load_all_from_path) ggmlBackendLoadAllFromPath = nullptr;
+    decltype(&ggml_backend_load) ggmlBackendLoad = nullptr;
+    decltype(&ggml_backend_reg_count) ggmlBackendRegCount = nullptr;
+    decltype(&ggml_backend_reg_get) ggmlBackendRegGet = nullptr;
+    decltype(&ggml_backend_unload) ggmlBackendUnload = nullptr;
+    decltype(&ggml_backend_dev_count) ggmlBackendDevCount = nullptr;
+    decltype(&ggml_backend_dev_get) ggmlBackendDevGet = nullptr;
+    decltype(&ggml_backend_reg_name) ggmlBackendRegName = nullptr;
+    decltype(&ggml_backend_dev_name) ggmlBackendDevName = nullptr;
+    decltype(&ggml_backend_dev_description) ggmlBackendDevDescription = nullptr;
+    BackendDevTypeFn ggmlBackendDevType = nullptr;
+    decltype(&ggml_backend_dev_memory) ggmlBackendDevMemory = nullptr;
+    decltype(&ggml_backend_dev_backend_reg) ggmlBackendDevBackendReg = nullptr;
+};
+
+BackendRuntime gBackendRuntime;
+std::mutex gBackendLogMutex;
+std::deque<std::string> gBackendLogEntries;
+constexpr std::size_t kMaxBackendLogEntries = 200;
+
+int androidLogPriority(enum ggml_log_level level) {
+    switch (level) {
+        case GGML_LOG_LEVEL_DEBUG: return ANDROID_LOG_DEBUG;
+        case GGML_LOG_LEVEL_INFO: return ANDROID_LOG_INFO;
+        case GGML_LOG_LEVEL_WARN: return ANDROID_LOG_WARN;
+        case GGML_LOG_LEVEL_ERROR: return ANDROID_LOG_ERROR;
+        case GGML_LOG_LEVEL_NONE:
+        case GGML_LOG_LEVEL_CONT:
+        default:
+            return ANDROID_LOG_INFO;
+    }
+}
+
+void backendLogCallback(enum ggml_log_level level, const char *text, void *) {
+    if (text == nullptr) {
+        return;
+    }
+    __android_log_print(androidLogPriority(level), kTag, "%s", text);
+    std::string entry(text);
+    while (!entry.empty() && (entry.back() == '\n' || entry.back() == '\r')) {
+        entry.pop_back();
+    }
+    if (entry.empty()) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(gBackendLogMutex);
+    gBackendLogEntries.push_back(entry);
+    while (gBackendLogEntries.size() > kMaxBackendLogEntries) {
+        gBackendLogEntries.pop_front();
+    }
+}
+
+void clearBackendLogs() {
+    std::lock_guard<std::mutex> lock(gBackendLogMutex);
+    gBackendLogEntries.clear();
+}
+
+std::vector<std::string> snapshotBackendLogs() {
+    std::lock_guard<std::mutex> lock(gBackendLogMutex);
+    return std::vector<std::string>(gBackendLogEntries.begin(), gBackendLogEntries.end());
+}
+
+std::string joinPath(const std::string &directory, const char *filename) {
+    if (directory.empty()) {
+        return filename;
+    }
+    if (directory.back() == '/') {
+        return directory + filename;
+    }
+    return directory + "/" + filename;
+}
+
+void appendError(std::string &error, const std::string &message) {
+    if (!error.empty()) {
+        error += "; ";
+    }
+    error += message;
+}
+
+void *openBackendLibrary(const std::string &directory, const char *filename,
+                         std::string &error) {
+    const std::string path = joinPath(directory, filename);
+    void *handle = dlopen(path.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (handle == nullptr) {
+        const char *message = dlerror();
+        appendError(error, "dlopen " + path + " failed: "
+                + (message != nullptr ? message : "unknown error"));
+    }
+    return handle;
+}
+
+template <typename FunctionType>
+FunctionType resolveBackendSymbol(void *handle, const char *name, std::string &error) {
+    dlerror();
+    void *symbol = dlsym(handle, name);
+    const char *message = dlerror();
+    if (message != nullptr) {
+        appendError(error, std::string("missing ") + name + ": " + message);
+        return nullptr;
+    }
+    if (symbol == nullptr) {
+        appendError(error, std::string("missing ") + name);
+        return nullptr;
+    }
+    return reinterpret_cast<FunctionType>(symbol);
+}
+
+const char *backendDeviceTypeName(enum ggml_backend_dev_type type) {
+    switch (type) {
+        case GGML_BACKEND_DEVICE_TYPE_CPU: return "CPU";
+        case GGML_BACKEND_DEVICE_TYPE_GPU: return "GPU";
+        case GGML_BACKEND_DEVICE_TYPE_IGPU: return "IGPU";
+        case GGML_BACKEND_DEVICE_TYPE_ACCEL: return "ACCEL";
+        case GGML_BACKEND_DEVICE_TYPE_META: return "META";
+        default: return "UNKNOWN";
+    }
+}
+
+bool ensureBackendCoreLibraries(const std::string &libraryDir, std::string &error) {
+    if (gBackendRuntime.librariesLoaded) {
+        return true;
+    }
+    if (gBackendRuntime.baseLibrary == nullptr) {
+        gBackendRuntime.baseLibrary =
+                openBackendLibrary(libraryDir, "libggml-base.so", error);
+        if (gBackendRuntime.baseLibrary == nullptr) {
+            return false;
+        }
+    }
+    if (gBackendRuntime.ggmlLibrary == nullptr) {
+        gBackendRuntime.ggmlLibrary =
+                openBackendLibrary(libraryDir, "libggml.so", error);
+        if (gBackendRuntime.ggmlLibrary == nullptr) {
+            return false;
+        }
+    }
+    if (gBackendRuntime.llamaLibrary == nullptr) {
+        gBackendRuntime.llamaLibrary =
+                openBackendLibrary(libraryDir, "libllama.so", error);
+        if (gBackendRuntime.llamaLibrary == nullptr) {
+            return false;
+        }
+    }
+
+    gBackendRuntime.llamaBackendInit =
+            resolveBackendSymbol<decltype(&llama_backend_init)>(
+                    gBackendRuntime.llamaLibrary, "llama_backend_init", error);
+    gBackendRuntime.llamaBackendFree =
+            resolveBackendSymbol<decltype(&llama_backend_free)>(
+                    gBackendRuntime.llamaLibrary, "llama_backend_free", error);
+    gBackendRuntime.llamaSupportsGpuOffload =
+            resolveBackendSymbol<decltype(&llama_supports_gpu_offload)>(
+                    gBackendRuntime.llamaLibrary, "llama_supports_gpu_offload", error);
+    gBackendRuntime.llamaLogSet =
+            resolveBackendSymbol<decltype(&llama_log_set)>(
+                    gBackendRuntime.llamaLibrary, "llama_log_set", error);
+
+    gBackendRuntime.ggmlBackendLoadAllFromPath =
+            resolveBackendSymbol<decltype(&ggml_backend_load_all_from_path)>(
+                    gBackendRuntime.ggmlLibrary, "ggml_backend_load_all_from_path", error);
+    gBackendRuntime.ggmlBackendLoad =
+            resolveBackendSymbol<decltype(&ggml_backend_load)>(
+                    gBackendRuntime.ggmlLibrary, "ggml_backend_load", error);
+    gBackendRuntime.ggmlBackendRegCount =
+            resolveBackendSymbol<decltype(&ggml_backend_reg_count)>(
+                    gBackendRuntime.ggmlLibrary, "ggml_backend_reg_count", error);
+    gBackendRuntime.ggmlBackendRegGet =
+            resolveBackendSymbol<decltype(&ggml_backend_reg_get)>(
+                    gBackendRuntime.ggmlLibrary, "ggml_backend_reg_get", error);
+    gBackendRuntime.ggmlBackendUnload =
+            resolveBackendSymbol<decltype(&ggml_backend_unload)>(
+                    gBackendRuntime.ggmlLibrary, "ggml_backend_unload", error);
+    gBackendRuntime.ggmlBackendDevCount =
+            resolveBackendSymbol<decltype(&ggml_backend_dev_count)>(
+                    gBackendRuntime.ggmlLibrary, "ggml_backend_dev_count", error);
+    gBackendRuntime.ggmlBackendDevGet =
+            resolveBackendSymbol<decltype(&ggml_backend_dev_get)>(
+                    gBackendRuntime.ggmlLibrary, "ggml_backend_dev_get", error);
+
+    gBackendRuntime.ggmlBackendRegName =
+            resolveBackendSymbol<decltype(&ggml_backend_reg_name)>(
+                    gBackendRuntime.baseLibrary, "ggml_backend_reg_name", error);
+    gBackendRuntime.ggmlBackendDevName =
+            resolveBackendSymbol<decltype(&ggml_backend_dev_name)>(
+                    gBackendRuntime.baseLibrary, "ggml_backend_dev_name", error);
+    gBackendRuntime.ggmlBackendDevDescription =
+            resolveBackendSymbol<decltype(&ggml_backend_dev_description)>(
+                    gBackendRuntime.baseLibrary, "ggml_backend_dev_description", error);
+    gBackendRuntime.ggmlBackendDevType =
+            resolveBackendSymbol<BackendDevTypeFn>(
+                    gBackendRuntime.baseLibrary, "ggml_backend_dev_type", error);
+    gBackendRuntime.ggmlBackendDevMemory =
+            resolveBackendSymbol<decltype(&ggml_backend_dev_memory)>(
+                    gBackendRuntime.baseLibrary, "ggml_backend_dev_memory", error);
+    gBackendRuntime.ggmlBackendDevBackendReg =
+            resolveBackendSymbol<decltype(&ggml_backend_dev_backend_reg)>(
+                    gBackendRuntime.baseLibrary, "ggml_backend_dev_backend_reg", error);
+
+    if (!gBackendRuntime.llamaBackendInit
+            || !gBackendRuntime.llamaBackendFree
+            || !gBackendRuntime.llamaSupportsGpuOffload
+            || !gBackendRuntime.llamaLogSet
+            || !gBackendRuntime.ggmlBackendLoadAllFromPath
+            || !gBackendRuntime.ggmlBackendLoad
+            || !gBackendRuntime.ggmlBackendRegCount
+            || !gBackendRuntime.ggmlBackendRegGet
+            || !gBackendRuntime.ggmlBackendUnload
+            || !gBackendRuntime.ggmlBackendDevCount
+            || !gBackendRuntime.ggmlBackendDevGet
+            || !gBackendRuntime.ggmlBackendRegName
+            || !gBackendRuntime.ggmlBackendDevName
+            || !gBackendRuntime.ggmlBackendDevDescription
+            || !gBackendRuntime.ggmlBackendDevType
+            || !gBackendRuntime.ggmlBackendDevMemory
+            || !gBackendRuntime.ggmlBackendDevBackendReg) {
+        return false;
+    }
+
+    gBackendRuntime.librariesLoaded = true;
+    return true;
+}
+
+std::vector<std::string> backendRegistryNames() {
+    std::vector<std::string> names;
+    if (!gBackendRuntime.ggmlBackendRegCount
+            || !gBackendRuntime.ggmlBackendRegGet
+            || !gBackendRuntime.ggmlBackendRegName) {
+        return names;
+    }
+    const std::size_t count = gBackendRuntime.ggmlBackendRegCount();
+    for (std::size_t index = 0; index < count; index++) {
+        auto registry = gBackendRuntime.ggmlBackendRegGet(index);
+        if (registry == nullptr) {
+            continue;
+        }
+        const char *name = gBackendRuntime.ggmlBackendRegName(registry);
+        names.push_back(name != nullptr ? name : "");
+    }
+    return names;
+}
+
+bool hasBackendRegistry(const std::string &needle) {
+    for (const std::string &name : backendRegistryNames()) {
+        if (lowerCopy(name).find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+BackendData runBackendProbe(const std::string &nativeLibraryDir) {
+    BackendData data;
+    data.nativeLibraryDir = nativeLibraryDir;
+
+    std::lock_guard<std::mutex> lock(gBackendRuntime.mutex);
+
+    if (nativeLibraryDir.empty()) {
+        data.librariesError = "nativeLibraryDir is empty";
+        data.error = data.librariesError;
+        data.logs = snapshotBackendLogs();
+        return data;
+    }
+
+    if (!gBackendRuntime.backendInitialized) {
+        clearBackendLogs();
+    }
+
+    if (!ensureBackendCoreLibraries(nativeLibraryDir, data.librariesError)) {
+        data.error = data.librariesError;
+        data.logs = snapshotBackendLogs();
+        return data;
+    }
+    data.librariesLoaded = true;
+
+    if (!gBackendRuntime.logCallbackSet) {
+        gBackendRuntime.llamaLogSet(backendLogCallback, nullptr);
+        gBackendRuntime.logCallbackSet = true;
+    }
+
+    if (!gBackendRuntime.backendInitialized) {
+        gBackendRuntime.backendLoadCalled = true;
+        gBackendRuntime.ggmlBackendLoadAllFromPath(nativeLibraryDir.c_str());
+
+        if (!hasBackendRegistry("vulkan") && gBackendRuntime.ggmlBackendLoad != nullptr) {
+            const std::string vulkanPath = joinPath(nativeLibraryDir, "libggml-vulkan.so");
+            gBackendRuntime.ggmlBackendLoad(vulkanPath.c_str());
+        }
+        if (!hasBackendRegistry("cpu") && gBackendRuntime.ggmlBackendLoad != nullptr) {
+            const std::string cpuPath = joinPath(nativeLibraryDir, "libggml-cpu.so");
+            gBackendRuntime.ggmlBackendLoad(cpuPath.c_str());
+        }
+
+        if (gBackendRuntime.ggmlBackendRegCount() > 0) {
+            gBackendRuntime.llamaBackendInit();
+            gBackendRuntime.backendInitialized = true;
+        }
+    }
+
+    data.backendLoadCalled = gBackendRuntime.backendLoadCalled;
+    data.backendInitialized = gBackendRuntime.backendInitialized;
+    data.registryNames = backendRegistryNames();
+    for (const std::string &name : data.registryNames) {
+        const std::string lower = lowerCopy(name);
+        if (lower.find("vulkan") != std::string::npos) {
+            data.vulkanPluginLoaded = true;
+        }
+        if (lower.find("cpu") != std::string::npos) {
+            data.cpuPluginLoaded = true;
+        }
+    }
+    data.pluginsLoaded = !data.registryNames.empty();
+
+    if (data.backendInitialized) {
+        data.gpuOffloadKnown = true;
+        data.gpuOffloadSupported = gBackendRuntime.llamaSupportsGpuOffload();
+    }
+
+    const std::size_t deviceCount = gBackendRuntime.ggmlBackendDevCount();
+    for (std::size_t index = 0; index < deviceCount; index++) {
+        auto device = gBackendRuntime.ggmlBackendDevGet(index);
+        if (device == nullptr) {
+            continue;
+        }
+        auto registry = gBackendRuntime.ggmlBackendDevBackendReg(device);
+        const char *registryName = registry == nullptr
+                ? nullptr : gBackendRuntime.ggmlBackendRegName(registry);
+        const char *deviceName = gBackendRuntime.ggmlBackendDevName(device);
+        const char *deviceDescription = gBackendRuntime.ggmlBackendDevDescription(device);
+        BackendDeviceReport report;
+        report.registry = registryName != nullptr ? registryName : "";
+        report.name = deviceName != nullptr ? deviceName : "";
+        report.description = deviceDescription != nullptr ? deviceDescription : "";
+        report.type = backendDeviceTypeName(gBackendRuntime.ggmlBackendDevType(device));
+        std::size_t freeMemory = 0;
+        std::size_t totalMemory = 0;
+        gBackendRuntime.ggmlBackendDevMemory(device, &freeMemory, &totalMemory);
+        report.memoryFree = freeMemory;
+        report.memoryTotal = totalMemory;
+        report.vulkan = lowerCopy(report.registry).find("vulkan") != std::string::npos;
+        if (report.vulkan) {
+            data.vulkanDeviceEnumerated = true;
+        }
+        data.devices.push_back(report);
+    }
+
+    if (!data.vulkanPluginLoaded) {
+        data.error = "GGML Vulkan backend plugin was not loaded";
+    } else if (!data.vulkanDeviceEnumerated) {
+        data.error = "Vulkan backend plugin loaded but no Vulkan GGML device was enumerated";
+    }
+    if (!data.error.empty()) {
+        __android_log_print(ANDROID_LOG_ERROR, kTag, "%s", data.error.c_str());
+    }
+    data.logs = snapshotBackendLogs();
+    return data;
+}
+
+std::string backendJson(const BackendData &data) {
+    std::ostringstream out;
+    out << "{";
+    out << "\"libraries_loaded\":" << (data.librariesLoaded ? "true" : "false") << ",";
+    out << "\"libraries_error\":" << jsonQuote(data.librariesError) << ",";
+    out << "\"backend_load_called\":" << (data.backendLoadCalled ? "true" : "false") << ",";
+    out << "\"backend_initialized\":" << (data.backendInitialized ? "true" : "false") << ",";
+    out << "\"plugins_loaded\":" << (data.pluginsLoaded ? "true" : "false") << ",";
+    out << "\"vulkan_plugin_loaded\":" << (data.vulkanPluginLoaded ? "true" : "false") << ",";
+    out << "\"cpu_plugin_loaded\":" << (data.cpuPluginLoaded ? "true" : "false") << ",";
+    out << "\"registry_names\":[";
+    for (std::size_t index = 0; index < data.registryNames.size(); index++) {
+        if (index > 0) {
+            out << ",";
+        }
+        out << jsonQuote(data.registryNames[index]);
+    }
+    out << "],";
+    out << "\"vulkan_device_enumerated\":"
+        << (data.vulkanDeviceEnumerated ? "true" : "false") << ",";
+    out << "\"devices\":[";
+    for (std::size_t index = 0; index < data.devices.size(); index++) {
+        const BackendDeviceReport &device = data.devices[index];
+        if (index > 0) {
+            out << ",";
+        }
+        out << "{";
+        out << "\"registry\":" << jsonQuote(device.registry) << ",";
+        out << "\"name\":" << jsonQuote(device.name) << ",";
+        out << "\"description\":" << jsonQuote(device.description) << ",";
+        out << "\"type\":" << jsonQuote(device.type) << ",";
+        out << "\"memory_free\":" << device.memoryFree << ",";
+        out << "\"memory_total\":" << device.memoryTotal << ",";
+        out << "\"vulkan\":" << (device.vulkan ? "true" : "false");
+        out << "}";
+    }
+    out << "],";
+    out << "\"gpu_offload_supported\":";
+    if (!data.gpuOffloadKnown) {
+        out << "null";
+    } else {
+        out << (data.gpuOffloadSupported ? "true" : "false");
+    }
+    out << ",";
+    out << "\"error\":" << jsonQuote(data.error) << ",";
+    out << "\"native_library_dir\":" << jsonQuote(data.nativeLibraryDir) << ",";
+    out << "\"logs\":[";
+    for (std::size_t index = 0; index < data.logs.size(); index++) {
+        if (index > 0) {
+            out << ",";
+        }
+        out << jsonQuote(data.logs[index]);
+    }
+    out << "]}";
+    return out.str();
+}
+
+std::string backendFailureJson(const std::string &message) {
+    BackendData data;
+    data.librariesError = message;
+    data.error = message;
+    return backendJson(data);
+}
+
+void shutdownBackendRuntime() {
+    std::lock_guard<std::mutex> lock(gBackendRuntime.mutex);
+    if (gBackendRuntime.backendInitialized && gBackendRuntime.llamaBackendFree != nullptr) {
+        gBackendRuntime.llamaBackendFree();
+    }
+    if (gBackendRuntime.ggmlBackendRegCount != nullptr
+            && gBackendRuntime.ggmlBackendRegGet != nullptr
+            && gBackendRuntime.ggmlBackendUnload != nullptr) {
+        std::size_t guard = 0;
+        while (guard++ < 64 && gBackendRuntime.ggmlBackendRegCount() > 0) {
+            auto registry = gBackendRuntime.ggmlBackendRegGet(0);
+            if (registry == nullptr) {
+                break;
+            }
+            gBackendRuntime.ggmlBackendUnload(registry);
+        }
+    }
+    gBackendRuntime.backendInitialized = false;
+    gBackendRuntime.backendLoadCalled = false;
+    if (gBackendRuntime.logCallbackSet && gBackendRuntime.llamaLogSet != nullptr) {
+        gBackendRuntime.llamaLogSet(nullptr, nullptr);
+        gBackendRuntime.logCallbackSet = false;
+    }
+    clearBackendLogs();
+}
+
 }  // namespace
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -357,5 +853,39 @@ Java_com_gabbar_malivulkanprobe_NativeBridge_probeVulkan(JNIEnv *environment, jc
     } catch (...) {
         std::string json = failureJson("Native exception: unknown error");
         return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_probeBackend(
+        JNIEnv *environment, jclass, jstring nativeLibraryDir) {
+    std::string directory;
+    if (nativeLibraryDir != nullptr) {
+        const char *chars = environment->GetStringUTFChars(nativeLibraryDir, nullptr);
+        if (chars != nullptr) {
+            directory = chars;
+            environment->ReleaseStringUTFChars(nativeLibraryDir, chars);
+        }
+    }
+    try {
+        std::string json = backendJson(runBackendProbe(directory));
+        return environment->NewStringUTF(json.c_str());
+    } catch (const std::exception &error) {
+        std::string json = backendFailureJson(
+                std::string("Native backend exception: ") + error.what());
+        return environment->NewStringUTF(json.c_str());
+    } catch (...) {
+        std::string json = backendFailureJson("Native backend exception: unknown error");
+        return environment->NewStringUTF(json.c_str());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_gabbar_malivulkanprobe_NativeBridge_shutdownBackend(JNIEnv *, jclass) {
+    try {
+        shutdownBackendRuntime();
+    } catch (...) {
+        __android_log_print(ANDROID_LOG_ERROR, kTag,
+                            "Native backend shutdown exception");
     }
 }

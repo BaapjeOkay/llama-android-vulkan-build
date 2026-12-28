@@ -9,4 +9,8 @@ public final class NativeBridge {
     }
 
     public static native String probeVulkan();
+
+    public static native String probeBackend(String nativeLibraryDir);
+
+    public static native void shutdownBackend();
 }

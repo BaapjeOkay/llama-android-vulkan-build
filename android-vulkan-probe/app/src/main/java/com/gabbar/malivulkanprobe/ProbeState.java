@@ -9,8 +9,10 @@ public final class ProbeState {
     public static volatile boolean serverRunning;
     public static volatile String serverError;
     public static volatile ProbeResult result;
+    public static volatile BackendResult backendResult;
     public static volatile boolean probeRunning;
     public static volatile String lastError;
+    public static volatile String nativeLibraryDir;
 
     private ProbeState() {
     }

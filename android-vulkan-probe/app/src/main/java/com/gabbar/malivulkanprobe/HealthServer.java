@@ -148,19 +148,81 @@ public final class HealthServer {
 
     private String healthJson() {
         ProbeResult result = ProbeState.result;
+        BackendResult backend = ProbeState.backendResult;
         boolean loaderOk = result != null && result.loaderOk;
         boolean instanceOk = result != null && result.instanceOk;
         boolean enumerationOk = result != null && result.enumerationOk;
         boolean maliDevice = result != null && result.maliDeviceIdentified;
         boolean maliG615Mc2 = result != null && result.maliG615Mc2Identified;
         int deviceCount = result == null ? 0 : result.deviceCount;
-        return "{\"ok\":true,\"service\":\"" + SERVICE_NAME + "\",\"version\":" + API_VERSION
-                + ",\"probe\":{\"loader_ok\":" + loaderOk
-                + ",\"instance_ok\":" + instanceOk
-                + ",\"enumeration_ok\":" + enumerationOk
-                + ",\"mali_device_identified\":" + maliDevice
-                + ",\"mali_g615_mc2_identified\":" + maliG615Mc2
-                + ",\"device_count\":" + deviceCount + "}}";
+        boolean androidVulkanProbePass = loaderOk && instanceOk && enumerationOk && maliG615Mc2;
+        boolean librariesLoaded = backend != null && backend.librariesLoaded;
+        boolean backendInitialized = backend != null && backend.backendInitialized;
+        boolean pluginsLoaded = backend != null && backend.pluginsLoaded;
+        boolean vulkanPluginLoaded = backend != null && backend.vulkanPluginLoaded;
+        boolean cpuPluginLoaded = backend != null && backend.cpuPluginLoaded;
+        boolean vulkanDeviceEnumerated = backend != null && backend.vulkanDeviceEnumerated;
+        boolean maliBackendMatch = backend != null && backend.matchesMaliDevice(result);
+        String gpuOffload = "null";
+        if (backend != null && backend.gpuOffloadSupported != null) {
+            gpuOffload = backend.gpuOffloadSupported ? "true" : "false";
+        }
+        BackendResult.Device vulkanDevice = backend == null
+                ? null : backend.firstVulkanDevice();
+
+        StringBuilder out = new StringBuilder();
+        out.append("{\"ok\":true,\"service\":\"").append(SERVICE_NAME)
+                .append("\",\"version\":").append(API_VERSION);
+        out.append(",\"android_vulkan_probe_pass\":").append(androidVulkanProbePass);
+        out.append(",\"probe\":{\"loader_ok\":").append(loaderOk)
+                .append(",\"instance_ok\":").append(instanceOk)
+                .append(",\"enumeration_ok\":").append(enumerationOk)
+                .append(",\"mali_device_identified\":").append(maliDevice)
+                .append(",\"mali_g615_mc2_identified\":").append(maliG615Mc2)
+                .append(",\"device_count\":").append(deviceCount)
+                .append("}");
+        out.append(",\"backend\":{\"libraries_loaded\":").append(librariesLoaded)
+                .append(",\"backend_initialized\":").append(backendInitialized)
+                .append(",\"plugins_loaded\":").append(pluginsLoaded)
+                .append(",\"vulkan_plugin_loaded\":").append(vulkanPluginLoaded)
+                .append(",\"cpu_plugin_loaded\":").append(cpuPluginLoaded)
+                .append(",\"vulkan_device_enumerated\":").append(vulkanDeviceEnumerated)
+                .append(",\"mali_device_backend_match\":").append(maliBackendMatch)
+                .append(",\"gpu_offload_supported\":").append(gpuOffload)
+                .append(",\"ggml_vulkan_device_name\":")
+                .append(jsonString(vulkanDevice == null ? "" : vulkanDevice.name))
+                .append(",\"ggml_vulkan_device_description\":")
+                .append(jsonString(vulkanDevice == null ? "" : vulkanDevice.description))
+                .append("}}");
+        return out.toString();
+    }
+
+    private static String jsonString(String value) {
+        if (value == null) {
+            return "null";
+        }
+        StringBuilder out = new StringBuilder("\"");
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            switch (character) {
+                case '"': out.append("\\\""); break;
+                case '\\': out.append("\\\\"); break;
+                case '\b': out.append("\\b"); break;
+                case '\f': out.append("\\f"); break;
+                case '\n': out.append("\\n"); break;
+                case '\r': out.append("\\r"); break;
+                case '\t': out.append("\\t"); break;
+                default:
+                    if (character < 0x20) {
+                        out.append(String.format(Locale.US, "\\u%04x", (int) character));
+                    } else {
+                        out.append(character);
+                    }
+                    break;
+            }
+        }
+        out.append('"');
+        return out.toString();
     }
 
     private void respond(Socket socket, int code, String reason, String json, String extraHeaders)
