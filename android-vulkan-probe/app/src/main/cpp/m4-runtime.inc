@@ -109,6 +109,13 @@ void readModelMetadata(const llama_model * model, const std::string &modelName,
     metadata.fileSize = fileSize;
     metadata.architecture = readRuntimeMeta(model, "general.architecture");
     metadata.totalLayers = gBackendRuntime.llamaModelNLayer(model);
+    if (metadata.totalLayers <= 0 && !metadata.architecture.empty()) {
+        // vocab_only inspection returns from llama.cpp's load_hparams() before
+        // <arch>.block_count is read, so llama_model_n_layer() reports 0.
+        // Read the layer count from the already-loaded GGUF metadata instead.
+        const std::string blockCountKey = metadata.architecture + ".block_count";
+        metadata.totalLayers = readRuntimeMetaInt(model, blockCountKey.c_str());
+    }
     const enum llama_ftype fileType = gBackendRuntime.llamaModelFtype(model);
     const char * fileTypeName = gBackendRuntime.llamaFtypeName(fileType);
     metadata.quantization = fileTypeName != nullptr ? fileTypeName : "";
@@ -551,9 +558,18 @@ std::string runtimeLoadModelJson(const std::string &nativeLibraryDir, int descri
         return fail("UNSUPPORTED_ARCHITECTURE",
                 "Encoder-decoder models are not supported by the M4 text chat runtime.");
     }
-    if (gpuLayers > runtime.meta.totalLayers + 1) {
-        return fail("INVALID_OPTION",
-                "gpu_layers exceeds the model layer count (including the output layer).");
+    if (runtime.meta.totalLayers <= 0) {
+        return fail("MODEL_LOAD_FAILED",
+                "The model layer count is unavailable after loading.");
+    }
+    const int32_t maxOffloadableLayers = runtime.meta.totalLayers + 1;
+    const int32_t effectiveGpuLayers = std::min<int32_t>(gpuLayers, maxOffloadableLayers);
+    if (gpuLayers > maxOffloadableLayers) {
+        appendWarning(runtime.warning,
+                "Requested " + std::to_string(gpuLayers)
+                + " GPU layers; the model has " + std::to_string(maxOffloadableLayers)
+                + " offloadable layers (repeating layers plus the output layer), so all of "
+                + "them were requested.");
     }
 
     ModelTestResult loadEvidence;
@@ -579,16 +595,16 @@ std::string runtimeLoadModelJson(const std::string &nativeLibraryDir, int descri
             return fail("GPU_OFFLOAD_NOT_VERIFIED",
                     "No Vulkan model buffer allocation was reported; GPU offload is not verified.");
         }
-        if (requireVulkan && runtime.actualGpuLayers != gpuLayers) {
+        if (requireVulkan && runtime.actualGpuLayers != effectiveGpuLayers) {
             return fail("GPU_OFFLOAD_NOT_ACHIEVED",
                     "Requested GPU layers were not achieved (requested "
-                    + std::to_string(gpuLayers) + ", actual "
+                    + std::to_string(effectiveGpuLayers) + ", actual "
                     + std::to_string(runtime.actualGpuLayers) + ").");
         }
-        if (!requireVulkan && runtime.actualGpuLayers < gpuLayers) {
+        if (!requireVulkan && runtime.actualGpuLayers < effectiveGpuLayers) {
             appendWarning(runtime.warning,
                     "Requested GPU layers were not fully achieved (requested "
-                    + std::to_string(gpuLayers) + ", actual "
+                    + std::to_string(effectiveGpuLayers) + ", actual "
                     + std::to_string(runtime.actualGpuLayers) + ").");
         }
     } else {

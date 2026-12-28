@@ -3914,8 +3914,8 @@
 
   function modelMaxGpuLayers(model) {
     if (!model) return null;
-    if (isNum(model.max_gpu_layers)) return model.max_gpu_layers;
-    if (isNum(model.total_layers)) return model.total_layers + 1;
+    if (isNum(model.max_gpu_layers) && model.max_gpu_layers > 0) return model.max_gpu_layers;
+    if (isNum(model.total_layers) && model.total_layers > 0) return model.total_layers + 1;
     return null;
   }
 
@@ -4198,10 +4198,7 @@
     }
 
     const maxLayers = modelMaxGpuLayers(model);
-    if (gpuInput) {
-      if (maxLayers === null) gpuInput.removeAttribute('max');
-      else gpuInput.max = String(maxLayers);
-    }
+    if (gpuInput) gpuInput.removeAttribute('max');
     if (slider) {
       if (maxLayers === null) {
         slider.removeAttribute('max');
@@ -4234,7 +4231,7 @@
     setText('load-policy', policyText);
     setText('load-ngl-note',
       'NGL is sent to the load API as gpu_layers. 0 means CPU-only. ' +
-      (maxLayers === null ? 'The engine did not report a maximum GPU layer count; the server validates the value. ' : 'Reported maximum: ' + maxLayers + '. ') +
+      (maxLayers === null ? 'The engine did not report a maximum GPU layer count; the server validates the value. ' : 'Reported maximum: ' + maxLayers + '. Values above that request all ' + maxLayers + ' offloadable layers; the result shows requested versus actual. ') +
       'Requested versus actual GPU layers, model layer count and the loader denominator are shown after load.');
 
     syncGpuLayerUi('populate');
@@ -4290,7 +4287,6 @@
       const value = Number(gpuRaw);
       if (!Number.isFinite(value) || !Number.isInteger(value)) errors.push('GPU layers must be an integer.');
       else if (value < 0) errors.push('GPU layers must be 0 or greater.');
-      else if (maxLayers !== null && value > maxLayers) errors.push('GPU layers must be between 0 and ' + maxLayers + ' for this model.');
       else gpu = value;
     }
 

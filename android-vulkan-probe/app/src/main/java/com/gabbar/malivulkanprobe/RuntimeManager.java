@@ -460,7 +460,7 @@ public final class RuntimeManager {
                     throw new ApiRequests.ApiException(404, "MODEL_NOT_FOUND",
                             "No registered model has that id.", "id");
                 }
-                if (!entry.metadataLoaded) {
+                if (needsInspection(entry)) {
                     JSONObject inspected = inspectModelLocked(
                             Uri.parse(entry.uri), entry.name, false);
                     if (!inspected.optBoolean("supported", false)) {
@@ -536,7 +536,7 @@ public final class RuntimeManager {
                 throw new ApiRequests.ApiException(422, "MODEL_NOT_FOUND",
                         "The selected model does not have a readable URI.");
             }
-            if (!entry.metadataLoaded) {
+            if (needsInspection(entry)) {
                 inspectModelLocked(Uri.parse(entry.uri), entry.name, false);
                 entry = registry.get(entry.id);
                 if (entry == null) {
@@ -675,10 +675,9 @@ public final class RuntimeManager {
             throw new ApiRequests.ApiException(422, "INVALID_OPTION",
                     "The model layer count is unavailable; inspect or reload the model.");
         }
-        if (resolved.gpuLayers < 0 || resolved.gpuLayers > entry.maxGpuLayers) {
+        if (resolved.gpuLayers < 0) {
             throw new ApiRequests.ApiException(422, "INVALID_OPTION",
-                    "gpu_layers must be between 0 and " + entry.maxGpuLayers
-                            + " (repeating layers plus the output layer).", "gpu_layers");
+                    "gpu_layers must be zero or positive.", "gpu_layers");
         }
         if (resolved.contextLength < 256 || resolved.contextLength > 8192) {
             throw new ApiRequests.ApiException(422, "INVALID_OPTION",
@@ -708,6 +707,10 @@ public final class RuntimeManager {
                             + "require_vulkan=false for CPU-only mode.");
         }
         return resolved;
+    }
+
+    private static boolean needsInspection(ModelEntry entry) {
+        return !entry.metadataLoaded || entry.totalLayers <= 0;
     }
 
     private static boolean sameSettings(ModelEntry.Settings left, ModelEntry.Settings right) {
