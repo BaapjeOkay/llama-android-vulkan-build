@@ -121,7 +121,6 @@ public final class MainActivity extends Activity {
     private Button makeButton(String label, View.OnClickListener listener) {
         Button button = new Button(this);
         button.setText(label);
-        button.setAllCaps(false);
         button.setOnClickListener(listener);
         return button;
     }

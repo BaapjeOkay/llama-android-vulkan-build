@@ -77,6 +77,14 @@ bool contains(const std::string &value, const char *needle) {
     return value.find(needle) != std::string::npos;
 }
 
+size_t boundedLength(const char *value, size_t maxLength) {
+    size_t length = 0;
+    while (length < maxLength && value[length] != '\0') {
+        ++length;
+    }
+    return length;
+}
+
 std::string jsonEscape(const std::string &value) {
     std::string escaped;
     escaped.reserve(value.size() + 8);
@@ -237,7 +245,8 @@ ProbeData runProbe() {
                     DeviceReport report;
                     report.name.assign(
                             properties.deviceName,
-                            strnlen(properties.deviceName, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE));
+                            boundedLength(properties.deviceName,
+                                          VK_MAX_PHYSICAL_DEVICE_NAME_SIZE));
 
                     char buffer[32];
                     std::snprintf(buffer, sizeof(buffer), "0x%04x",
