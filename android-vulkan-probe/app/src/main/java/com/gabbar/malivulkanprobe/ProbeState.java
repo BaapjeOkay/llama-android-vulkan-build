@@ -13,6 +13,12 @@ public final class ProbeState {
     public static volatile boolean probeRunning;
     public static volatile String lastError;
     public static volatile String nativeLibraryDir;
+    public static volatile boolean modelTestRunning;
+    public static volatile boolean modelTestStopRequested;
+    public static volatile ModelTestResult modelTestResult;
+    public static volatile String modelTestError;
+    public static volatile String selectedModelUri;
+    public static volatile String selectedModelName;
 
     private ProbeState() {
     }

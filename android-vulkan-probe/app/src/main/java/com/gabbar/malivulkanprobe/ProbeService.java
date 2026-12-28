@@ -7,8 +7,10 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import java.io.IOException;
@@ -28,10 +30,24 @@ public final class ProbeService extends Service {
             "com.gabbar.malivulkanprobe.action.START";
     public static final String ACTION_PROBE =
             "com.gabbar.malivulkanprobe.action.PROBE";
+    public static final String ACTION_RUN_MODEL_TEST =
+            "com.gabbar.malivulkanprobe.action.RUN_MODEL_TEST";
+    public static final String ACTION_STOP_MODEL_TEST =
+            "com.gabbar.malivulkanprobe.action.STOP_MODEL_TEST";
+    public static final String ACTION_UNLOAD_MODEL =
+            "com.gabbar.malivulkanprobe.action.UNLOAD_MODEL";
+    public static final String EXTRA_MODEL_URI =
+            "com.gabbar.malivulkanprobe.extra.MODEL_URI";
+    public static final String EXTRA_MODEL_NAME =
+            "com.gabbar.malivulkanprobe.extra.MODEL_NAME";
+
+    private static final int REQUESTED_GPU_LAYERS = 8;
+    private static final int MAX_TOKENS = 64;
 
     private HealthServer healthServer;
     private ExecutorService probeExecutor;
     private final AtomicBoolean probeInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean modelTestInFlight = new AtomicBoolean(false);
     private volatile boolean destroyed;
     private String nativeLibraryDir;
 
@@ -51,6 +67,8 @@ public final class ProbeService extends Service {
         ProbeState.backendResult = null;
         ProbeState.probeRunning = false;
         ProbeState.lastError = null;
+        ProbeState.modelTestRunning = false;
+        ProbeState.modelTestStopRequested = false;
 
         try {
             healthServer = new HealthServer(ProbeState.token);
@@ -76,6 +94,14 @@ public final class ProbeService extends Service {
         String action = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_START.equals(action) || ACTION_PROBE.equals(action)) {
             runProbeIfIdle();
+        } else if (ACTION_RUN_MODEL_TEST.equals(action)) {
+            String modelUri = intent == null ? null : intent.getStringExtra(EXTRA_MODEL_URI);
+            String modelName = intent == null ? null : intent.getStringExtra(EXTRA_MODEL_NAME);
+            runModelTestIfIdle(modelUri, modelName);
+        } else if (ACTION_STOP_MODEL_TEST.equals(action)) {
+            requestModelStop();
+        } else if (ACTION_UNLOAD_MODEL.equals(action)) {
+            requestModelUnload();
         }
         return START_NOT_STICKY;
     }
@@ -161,6 +187,119 @@ public final class ProbeService extends Service {
         }
     }
 
+    private void runModelTestIfIdle(String modelUri, String modelName) {
+        if (destroyed) {
+            return;
+        }
+        if (modelUri == null || modelUri.isEmpty()) {
+            ProbeState.modelTestError = "No model URI was provided";
+            return;
+        }
+        if (!modelTestInFlight.compareAndSet(false, true)) {
+            ProbeState.modelTestError = "A model test is already running";
+            return;
+        }
+        ProbeState.modelTestRunning = true;
+        ProbeState.modelTestStopRequested = false;
+        ProbeState.modelTestResult = null;
+        ProbeState.modelTestError = null;
+        ProbeState.selectedModelUri = modelUri;
+        ProbeState.selectedModelName = modelName == null ? "" : modelName;
+        try {
+            NativeBridge.resetStopModelTest();
+        } catch (Throwable error) {
+            Log.w(TAG, "resetStopModelTest failed", error);
+        }
+        try {
+            probeExecutor.execute(() -> runModelTest(modelUri,
+                    modelName == null ? "" : modelName));
+        } catch (RejectedExecutionException e) {
+            modelTestInFlight.set(false);
+            ProbeState.modelTestRunning = false;
+            ProbeState.modelTestError = "Model test executor unavailable: " + e.getMessage();
+            ProbeState.modelTestResult = ModelTestResult.failure(
+                    ProbeState.modelTestError, null);
+        }
+    }
+
+    private void runModelTest(String modelUri, String modelName) {
+        ParcelFileDescriptor descriptor = null;
+        try {
+            if (destroyed) {
+                return;
+            }
+            if (ProbeState.result == null) {
+                try {
+                    ProbeState.result = ProbeResult.parse(NativeBridge.probeVulkan());
+                } catch (Throwable error) {
+                    Log.w(TAG, "M1 probe during model test failed", error);
+                }
+            }
+            if (ProbeState.backendResult == null) {
+                try {
+                    ProbeState.backendResult = BackendResult.parse(
+                            NativeBridge.probeBackend(nativeLibraryDir));
+                } catch (Throwable error) {
+                    Log.w(TAG, "M2 probe during model test failed", error);
+                }
+            }
+            Uri uri = Uri.parse(modelUri);
+            descriptor = getContentResolver().openFileDescriptor(uri, "r");
+            if (descriptor == null) {
+                throw new IOException("openFileDescriptor returned null for " + modelUri);
+            }
+            String json = NativeBridge.runModelTest(nativeLibraryDir, descriptor.getFd(),
+                    modelName, REQUESTED_GPU_LAYERS, MAX_TOKENS);
+            ModelTestResult result = ModelTestResult.parse(json);
+            if (!destroyed) {
+                ProbeState.modelTestResult = result;
+                if (result.error != null && !result.error.isEmpty()) {
+                    ProbeState.modelTestError = result.error;
+                }
+            }
+        } catch (Throwable error) {
+            Log.e(TAG, "Model test failed", error);
+            if (!destroyed) {
+                String message = "Model test failed: " + error;
+                ProbeState.modelTestError = message;
+                ProbeState.modelTestResult = ModelTestResult.failure(message, null);
+            }
+        } finally {
+            if (descriptor != null) {
+                try {
+                    descriptor.close();
+                } catch (Throwable error) {
+                    Log.w(TAG, "Model FD close failed", error);
+                }
+            }
+            ProbeState.modelTestRunning = false;
+            ProbeState.modelTestStopRequested = false;
+            modelTestInFlight.set(false);
+        }
+    }
+
+    private void requestModelStop() {
+        if (ProbeState.modelTestRunning) {
+            ProbeState.modelTestStopRequested = true;
+        }
+        try {
+            NativeBridge.requestStopModelTest();
+        } catch (Throwable error) {
+            Log.w(TAG, "requestStopModelTest failed", error);
+        }
+    }
+
+    private void requestModelUnload() {
+        if (ProbeState.modelTestRunning) {
+            ProbeState.modelTestStopRequested = true;
+        }
+        try {
+            NativeBridge.unloadModel();
+        } catch (Throwable error) {
+            Log.w(TAG, "unloadModel failed", error);
+        }
+    }
+
     private static String newToken() {
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
@@ -185,12 +324,17 @@ public final class ProbeService extends Service {
             healthServer = null;
         }
         try {
-            NativeBridge.shutdownBackend();
+            NativeBridge.requestStopModelTest();
         } catch (Throwable error) {
-            Log.w(TAG, "Native backend shutdown failed", error);
+            Log.w(TAG, "Native model stop failed", error);
         }
         if (probeExecutor != null) {
             probeExecutor.shutdownNow();
+        }
+        try {
+            NativeBridge.shutdownBackend();
+        } catch (Throwable error) {
+            Log.w(TAG, "Native backend shutdown failed", error);
         }
         ProbeState.serviceRunning = false;
         ProbeState.serverRunning = false;
@@ -201,6 +345,8 @@ public final class ProbeService extends Service {
         ProbeState.nativeLibraryDir = null;
         ProbeState.probeRunning = false;
         ProbeState.lastError = null;
+        ProbeState.modelTestRunning = false;
+        ProbeState.modelTestStopRequested = false;
         super.onDestroy();
     }
 

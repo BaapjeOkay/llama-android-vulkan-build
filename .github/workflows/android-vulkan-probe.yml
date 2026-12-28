@@ -84,17 +84,17 @@ jobs:
             "$APKSIGNER" verify --verbose "$APK"
           fi
           mkdir -p dist
-          cp "$APK" dist/mali-vulkan-probe-m2-debug.apk
+          cp "$APK" dist/mali-vulkan-probe-m3-debug.apk
           cd dist
-          sha256sum mali-vulkan-probe-m2-debug.apk > mali-vulkan-probe-m2-debug.apk.sha256
+          sha256sum mali-vulkan-probe-m3-debug.apk > mali-vulkan-probe-m3-debug.apk.sha256
           ls -l
-          cat mali-vulkan-probe-m2-debug.apk.sha256
+          cat mali-vulkan-probe-m3-debug.apk.sha256
           echo '=== packaged native libraries ==='
-          unzip -l mali-vulkan-probe-m2-debug.apk | grep 'lib/arm64-v8a/' || true
+          unzip -l mali-vulkan-probe-m3-debug.apk | grep 'lib/arm64-v8a/' || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mali-vulkan-probe-m2-debug-apk
+          name: mali-vulkan-probe-m3-debug-apk
           path: dist/
           retention-days: 30

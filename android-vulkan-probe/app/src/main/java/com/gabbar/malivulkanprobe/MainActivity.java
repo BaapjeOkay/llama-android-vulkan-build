@@ -6,12 +6,17 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,8 +26,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
 public final class MainActivity extends Activity {
+    private static final String TAG = "MaliVulkanProbe";
     private static final int REQUEST_NOTIFICATIONS = 1001;
+    private static final int REQUEST_OPEN_MODEL = 2001;
+    private static final String PREFS_NAME = "mali_vulkan_probe";
+    private static final String PREF_MODEL_URI = "model_uri";
+    private static final String PREF_MODEL_NAME = "model_name";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView serviceStatusView;
@@ -36,6 +50,15 @@ public final class MainActivity extends Activity {
     private Button stopButton;
     private Button rerunButton;
     private Button copyButton;
+    private Button selectModelButton;
+    private Button runSavedButton;
+    private Button stopModelButton;
+    private Button unloadModelButton;
+    private Button copyDiagnosticsButton;
+    private TextView modelSummaryView;
+    private TextView modelEvidenceView;
+    private TextView modelLogsView;
+    private TextView rawModelView;
     private Runnable pendingPermissionAction;
 
     private final Runnable uiTick = new Runnable() {
@@ -49,6 +72,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        loadSavedModelSelection();
         buildUi();
         refreshUi();
     }
@@ -66,9 +90,10 @@ public final class MainActivity extends Activity {
         ));
         setContentView(scrollView);
 
-        addText(root, "Mali Vulkan Probe", 23f, true, false);
+        addText(root, "Mali Vulkan Probe (M1-M3)", 23f, true, false);
         addText(root,
-                "Milestone 1 + 2 feasibility gate. Start the foreground service, then test "
+                "Milestone 1 + 2 feasibility gate, plus the Milestone 3 on-device GPU inference "
+                        + "test. Start the foreground service, then test "
                         + "GET http://127.0.0.1:18080/health from Andronix with "
                         + "Authorization: Bearer <token>. The token is regenerated each time "
                         + "the service starts and is never put in shared storage.",
@@ -94,6 +119,34 @@ public final class MainActivity extends Activity {
         addText(root, "Bearer token (service session only)", 14f, true, false);
         tokenView = addText(root, "(service not running)", 14f, false, true);
         tokenView.setTextIsSelectable(true);
+
+        addText(root, "Milestone 3 - on-device GPU inference", 17f, true, false);
+        addText(root,
+                "Select the GGUF once through Android's file picker (SAF). The app then loads it "
+                        + "using the explicit Mali-G615 MC2 Vulkan device, offloads 8 layers, "
+                        + "runs one short prompt, and unloads automatically. The staged model is "
+                        + "Documents/Andronix/LFM2.5-1.2B-JP-202606-Q5_K_M.gguf. No storage "
+                        + "permission is required.",
+                13f, false, false);
+        selectModelButton = makeButton("Select model & run GPU test", view -> pickModel());
+        runSavedButton = makeButton("Run saved test", view -> runSavedModelTest());
+        stopModelButton = makeButton("Stop test", view -> stopModelTest());
+        unloadModelButton = makeButton("Unload model", view -> unloadModel());
+        copyDiagnosticsButton = makeButton("Copy Full Diagnostics", view -> copyDiagnostics());
+        addButtonRow(root, selectModelButton, runSavedButton);
+        addButtonRow(root, stopModelButton, unloadModelButton);
+        addFullWidthButton(root, copyDiagnosticsButton);
+
+        modelSummaryView = addText(root, "No model test result yet.", 14f, false, true);
+        addText(root, "GPU offload / compute evidence", 14f, true, false);
+        modelEvidenceView = addText(root, "(no M3 evidence yet)", 12f, false, true);
+        modelEvidenceView.setTextIsSelectable(true);
+        addText(root, "Milestone 3 llama.cpp logs (tail)", 14f, true, false);
+        modelLogsView = addText(root, "", 11f, false, true);
+        modelLogsView.setTextIsSelectable(true);
+        addText(root, "Raw model test result", 14f, true, false);
+        rawModelView = addText(root, "", 11f, false, true);
+        rawModelView.setTextIsSelectable(true);
 
         addText(root, "Milestone 2 - llama.cpp Vulkan backend", 17f, true, false);
         backendSummaryView = addText(root, "No backend result yet.", 14f, false, true);
@@ -162,6 +215,126 @@ public final class MainActivity extends Activity {
         ));
     }
 
+    private void addFullWidthButton(LinearLayout parent, Button button) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        params.setMargins(0, dp(3), 0, dp(3));
+        parent.addView(button, params);
+    }
+
+    private void loadSavedModelSelection() {
+        SharedPreferences preferences = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        ProbeState.selectedModelUri = preferences.getString(PREF_MODEL_URI, null);
+        String name = preferences.getString(PREF_MODEL_NAME, null);
+        ProbeState.selectedModelName = name == null ? "" : name;
+    }
+
+    private void saveModelSelection(String uri, String name) {
+        SharedPreferences preferences = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        preferences.edit()
+                .putString(PREF_MODEL_URI, uri)
+                .putString(PREF_MODEL_NAME, name)
+                .apply();
+    }
+
+    private void pickModel() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        startActivityForResult(intent, REQUEST_OPEN_MODEL);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_OPEN_MODEL || resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        if (uri == null) {
+            Toast.makeText(this, "No model file was returned.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int flags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        try {
+            getContentResolver().takePersistableUriPermission(uri, flags);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not persist model URI permission", e);
+        }
+        String modelName = queryModelName(uri);
+        saveModelSelection(uri.toString(), modelName);
+        ProbeState.selectedModelUri = uri.toString();
+        ProbeState.selectedModelName = modelName;
+        Toast.makeText(this, "Selected " + modelName + ". Starting GPU test...",
+                Toast.LENGTH_SHORT).show();
+        requestNotificationPermissionThen(() -> startModelTest(uri.toString(), modelName));
+    }
+
+    private String queryModelName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri,
+                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) {
+                    String name = cursor.getString(index);
+                    if (name != null && !name.isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Model display-name query failed", e);
+        }
+        String lastSegment = uri.getLastPathSegment();
+        return lastSegment == null || lastSegment.isEmpty() ? "model.gguf" : lastSegment;
+    }
+
+    private void runSavedModelTest() {
+        String uri = ProbeState.selectedModelUri;
+        String name = ProbeState.selectedModelName == null
+                ? "" : ProbeState.selectedModelName;
+        if (uri == null || uri.isEmpty()) {
+            Toast.makeText(this, "Select a GGUF model first.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        requestNotificationPermissionThen(() -> startModelTest(uri, name));
+    }
+
+    private void startModelTest(String uri, String name) {
+        Intent intent = new Intent(this, ProbeService.class);
+        intent.setAction(ProbeService.ACTION_RUN_MODEL_TEST);
+        intent.putExtra(ProbeService.EXTRA_MODEL_URI, uri);
+        intent.putExtra(ProbeService.EXTRA_MODEL_NAME, name);
+        startForegroundService(intent);
+    }
+
+    private void stopModelTest() {
+        if (!ProbeState.serviceRunning) {
+            Toast.makeText(this, "No model test is running.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent intent = new Intent(this, ProbeService.class);
+        intent.setAction(ProbeService.ACTION_STOP_MODEL_TEST);
+        startService(intent);
+    }
+
+    private void unloadModel() {
+        if (!ProbeState.serviceRunning) {
+            Toast.makeText(this,
+                    "No model is loaded. Each M3 test unloads automatically.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent intent = new Intent(this, ProbeService.class);
+        intent.setAction(ProbeService.ACTION_UNLOAD_MODEL);
+        startService(intent);
+        Toast.makeText(this,
+                "Unload requested. Any running test will stop and release resources.",
+                Toast.LENGTH_SHORT).show();
+    }
+
     private void requestNotificationPermissionThen(Runnable action) {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -218,6 +391,62 @@ public final class MainActivity extends Activity {
         Toast.makeText(this, "Token copied to clipboard.", Toast.LENGTH_SHORT).show();
     }
 
+    private void copyDiagnostics() {
+        StringBuilder out = new StringBuilder();
+        out.append("MALI VULKAN PROBE - MILESTONE 3 FULL DIAGNOSTICS\n");
+        out.append("generated: ")
+                .append(new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US)
+                        .format(new Date()))
+                .append('\n');
+        out.append("selected_model_name: ")
+                .append(nullToEmpty(ProbeState.selectedModelName)).append('\n');
+        out.append("selected_model_uri: ")
+                .append(nullToEmpty(ProbeState.selectedModelUri)).append('\n');
+        out.append("nativeLibraryDir: ")
+                .append(nullToEmpty(ProbeState.nativeLibraryDir)).append('\n');
+        out.append("service_running: ").append(ProbeState.serviceRunning).append('\n');
+        out.append("server_running: ").append(ProbeState.serverRunning).append('\n');
+        out.append("model_test_running: ").append(ProbeState.modelTestRunning).append('\n');
+        out.append("model_test_stop_requested: ")
+                .append(ProbeState.modelTestStopRequested).append('\n');
+
+        out.append("\n=== M1 raw Vulkan probe JSON ===\n");
+        ProbeResult m1 = ProbeState.result;
+        out.append(m1 != null && m1.rawJson != null ? m1.rawJson : "(not available)")
+                .append('\n');
+
+        out.append("\n=== M2 raw backend JSON ===\n");
+        BackendResult m2 = ProbeState.backendResult;
+        out.append(m2 != null && m2.rawJson != null ? m2.rawJson : "(not available)")
+                .append('\n');
+
+        out.append("\n=== M2 backend log lines ===\n");
+        if (m2 != null && !m2.logs.isEmpty()) {
+            for (String line : m2.logs) {
+                out.append(line).append('\n');
+            }
+        } else {
+            out.append("(not available)\n");
+        }
+
+        out.append("\n=== M3 raw model test JSON ===\n");
+        ModelTestResult m3 = ProbeState.modelTestResult;
+        out.append(m3 != null && m3.rawJson != null ? m3.rawJson : "(not available)")
+                .append('\n');
+
+        out.append("\n=== M3 model test error ===\n");
+        out.append(nullToEmpty(ProbeState.modelTestError)).append('\n');
+        out.append("\nBearer token intentionally excluded from diagnostics.\n");
+
+        ClipboardManager clipboard =
+                (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        clipboard.setPrimaryClip(
+                ClipData.newPlainText("Mali Vulkan Probe diagnostics", out.toString()));
+        Toast.makeText(this,
+                "Full diagnostics copied (bearer token not included).",
+                Toast.LENGTH_SHORT).show();
+    }
+
     private void refreshUi() {
         boolean running = ProbeState.serviceRunning;
         boolean serverRunning = ProbeState.serverRunning;
@@ -228,6 +457,12 @@ public final class MainActivity extends Activity {
         ProbeResult result = ProbeState.result;
         BackendResult backendResult = ProbeState.backendResult;
         String nativeLibraryDir = ProbeState.nativeLibraryDir;
+        boolean modelRunning = ProbeState.modelTestRunning;
+        boolean modelStopping = ProbeState.modelTestStopRequested;
+        ModelTestResult modelResult = ProbeState.modelTestResult;
+        String modelError = ProbeState.modelTestError;
+        String selectedModelUri = ProbeState.selectedModelUri;
+        String selectedModelName = ProbeState.selectedModelName;
 
         StringBuilder status = new StringBuilder();
         status.append("Service: ").append(running ? "RUNNING" : "STOPPED");
@@ -244,6 +479,46 @@ public final class MainActivity extends Activity {
         startButton.setEnabled(!running);
         stopButton.setEnabled(running);
         rerunButton.setEnabled(running && !probeRunning);
+        selectModelButton.setEnabled(!modelRunning);
+        runSavedButton.setEnabled(!modelRunning
+                && selectedModelUri != null && !selectedModelUri.isEmpty());
+        stopModelButton.setEnabled(modelRunning);
+        unloadModelButton.setEnabled(modelRunning);
+        copyDiagnosticsButton.setEnabled(true);
+
+        StringBuilder modelSummary = new StringBuilder();
+        modelSummary.append("Selected model: ");
+        if (selectedModelUri == null || selectedModelUri.isEmpty()) {
+            modelSummary.append("(none - select a GGUF)");
+        } else {
+            modelSummary.append(selectedModelName == null || selectedModelName.isEmpty()
+                    ? "(unnamed)" : selectedModelName);
+        }
+        modelSummary.append('\n');
+        if (selectedModelUri != null && !selectedModelUri.isEmpty()) {
+            modelSummary.append("Model URI: ").append(selectedModelUri).append('\n');
+        }
+        modelSummary.append("Test status: ").append(modelRunning
+                ? (modelStopping ? "STOPPING (stop requested)" : "RUNNING")
+                : "IDLE").append('\n');
+        modelSummary.append("Auto-unload: model, context, sampler and FD are released "
+                + "when the test ends.\n");
+        if (modelResult != null) {
+            modelSummary.append(formatModelTest(modelResult, selectedModelUri, selectedModelName));
+        } else if (modelRunning) {
+            modelSummary.append("Loading/running model test...\n");
+        } else {
+            modelSummary.append("No model test result yet.\n");
+        }
+        if (modelResult == null && modelError != null && !modelError.isEmpty()) {
+            modelSummary.append("Error: ").append(modelError).append('\n');
+        }
+        setTextIfChanged(modelSummaryView, modelSummary.toString());
+        setTextIfChanged(modelEvidenceView, formatModelEvidence(modelResult));
+        setTextIfChanged(modelLogsView, formatModelLogs(modelResult));
+        setTextIfChanged(rawModelView,
+                modelResult != null && modelResult.rawJson != null
+                        ? modelResult.rawJson : "");
 
         StringBuilder probe = new StringBuilder();
         if (probeRunning) {
@@ -414,6 +689,151 @@ public final class MainActivity extends Activity {
             out.append(backend.logs.get(index));
         }
         return out.toString();
+    }
+
+    private static String formatModelTest(ModelTestResult result, String selectedUri,
+                                          String selectedName) {
+        StringBuilder out = new StringBuilder();
+        out.append("Model file: ").append(nullToEmpty(selectedName)).append('\n');
+        if (selectedUri != null && !selectedUri.isEmpty()) {
+            out.append("Model URI: ").append(selectedUri).append('\n');
+        }
+        out.append("Overall M3 gate (load + explicit Vulkan + offload + GPU buffers + tokens + ")
+                .append("unload): ").append(passFail(result.ok)).append('\n');
+        out.append("Strict GPU inference proof (also requires Vulkan scheduler compute evidence): ")
+                .append(passFail(result.gpuInferenceVerified)).append('\n');
+        out.append("File size: ").append(result.fileSize).append(" bytes (")
+                .append(formatBytes(result.fileSize)).append(")\n");
+        out.append("Architecture: ").append(nullToEmpty(result.architecture))
+                .append("   Quantization: ").append(nullToEmpty(result.quantization)).append('\n');
+        out.append("Model desc: ").append(nullToEmpty(result.modelDesc)).append('\n');
+        out.append("Model size: ").append(result.modelSize).append(" bytes (")
+                .append(formatBytes(result.modelSize)).append("); params: ")
+                .append(result.modelParams).append('\n');
+        out.append("Total transformer layers: ").append(result.totalLayers).append('\n');
+        out.append("Requested GPU layers: ").append(result.requestedGpuLayers).append('\n');
+        out.append("Actual GPU-offloaded layers: ").append(result.actualGpuLayers)
+                .append(" / ").append(result.loaderDenominator)
+                .append("  (CPU-resident: ").append(result.cpuResidentLayers).append(")\n");
+        out.append("Repeating layers offloaded: ").append(result.repeatingLayersOffloaded)
+                .append("; output layer offloaded: ")
+                .append(yesNo(result.outputLayerOffloaded)).append('\n');
+        out.append("Selected GGML backend: ").append(nullToEmpty(result.selectedDeviceRegistry))
+                .append("; device: ").append(nullToEmpty(result.selectedDeviceName))
+                .append(" (").append(nullToEmpty(result.selectedDeviceDescription)).append(")")
+                .append("; type: ").append(nullToEmpty(result.selectedDeviceType)).append('\n');
+        out.append("Vulkan device selected explicitly: ")
+                .append(yesNo(result.vulkanDeviceSelected))
+                .append("; Mali-G615 MC2 match: ")
+                .append(yesNo(result.maliDeviceSelected)).append('\n');
+        out.append("gpu_offload_supported reported: ")
+                .append(result.gpuOffloadSupported == null
+                        ? "UNKNOWN" : yesNo(result.gpuOffloadSupported)).append('\n');
+        out.append("GPU memory before load: free ")
+                .append(formatBytes(result.gpuMemoryFreeBefore))
+                .append(" / total ").append(formatBytes(result.gpuMemoryTotalBefore)).append('\n');
+        out.append("GPU memory after load: free ")
+                .append(formatBytes(result.gpuMemoryFreeAfterLoad))
+                .append(" / total ").append(formatBytes(result.gpuMemoryTotalAfterLoad)).append('\n');
+        out.append("GPU memory after context: free ")
+                .append(formatBytes(result.gpuMemoryFreeAfterContext))
+                .append(" / total ").append(formatBytes(result.gpuMemoryTotalAfterContext))
+                .append('\n');
+        out.append("GPU buffer allocation evidence: ")
+                .append(passFail(result.gpuBufferEvidence)).append('\n');
+        out.append("Vulkan compute (scheduler SPLIT) evidence: ")
+                .append(passFail(result.vulkanComputeEvidence))
+                .append(" (").append(result.vulkanSplitCount)
+                .append(" Vulkan split lines during inference)\n");
+        out.append("Load duration: ").append(formatSeconds(result.loadSeconds)).append(" s\n");
+        out.append("Prompt: \"").append(nullToEmpty(result.prompt)).append("\"\n");
+        out.append("Prompt tokens: ").append(result.promptTokens)
+                .append("; prompt eval: ").append(formatSeconds(result.promptEvalSeconds))
+                .append(" s\n");
+        out.append("Generated tokens: ").append(result.generatedTokens).append('\n');
+        out.append("Generation duration: ").append(formatSeconds(result.generationSeconds))
+                .append(" s; speed: ").append(formatNumber(result.tokensPerSecond))
+                .append(" tokens/s\n");
+        out.append("Total inference: ").append(formatSeconds(result.totalInferenceSeconds))
+                .append(" s\n");
+        out.append("Output: ").append(nullToEmpty(result.output)).append('\n');
+        out.append("Stopped: ").append(yesNo(result.stopped))
+                .append("; Unloaded: ").append(yesNo(result.unloaded))
+                .append("; Model loaded: ").append(yesNo(result.modelLoaded))
+                .append("; Context created: ").append(yesNo(result.contextCreated)).append('\n');
+        if (result.error != null && !result.error.isEmpty()) {
+            out.append("Error: ").append(result.error).append('\n');
+        }
+        if (result.warning != null && !result.warning.isEmpty()) {
+            out.append("Warning: ").append(result.warning).append('\n');
+        }
+        return out.toString();
+    }
+
+    private static String formatModelEvidence(ModelTestResult result) {
+        if (result == null) {
+            return "(no M3 evidence yet)";
+        }
+        StringBuilder out = new StringBuilder();
+        out.append("Offload log lines:\n");
+        if (result.offloadLines.isEmpty()) {
+            out.append("  (none)\n");
+        } else {
+            for (String line : result.offloadLines) {
+                out.append("  ").append(trimLogLine(line)).append('\n');
+            }
+        }
+        out.append("Vulkan model buffer lines:\n");
+        if (result.gpuBufferLines.isEmpty()) {
+            out.append("  (none)\n");
+        } else {
+            for (String line : result.gpuBufferLines) {
+                out.append("  ").append(trimLogLine(line)).append('\n');
+            }
+        }
+        out.append("Vulkan scheduler SPLIT lines (inference only):\n");
+        if (result.vulkanSplitLines.isEmpty()) {
+            out.append("  (none)\n");
+        } else {
+            for (String line : result.vulkanSplitLines) {
+                out.append("  ").append(trimLogLine(line)).append('\n');
+            }
+        }
+        return out.toString();
+    }
+
+    private static String formatModelLogs(ModelTestResult result) {
+        if (result == null || result.logs.isEmpty()) {
+            return "(no M3 logs yet)";
+        }
+        int start = Math.max(0, result.logs.size() - 200);
+        StringBuilder out = new StringBuilder();
+        for (int index = start; index < result.logs.size(); index++) {
+            if (index > start) {
+                out.append('\n');
+            }
+            out.append(result.logs.get(index));
+        }
+        return out.toString();
+    }
+
+    private static String trimLogLine(String line) {
+        if (line == null) {
+            return "";
+        }
+        return line.replace('\r', ' ').replace('\n', ' ').trim();
+    }
+
+    private static String formatSeconds(double value) {
+        return String.format(Locale.US, "%.3f", value);
+    }
+
+    private static String formatNumber(double value) {
+        return String.format(Locale.US, "%.3f", value);
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 
     private static String formatBytes(long bytes) {
