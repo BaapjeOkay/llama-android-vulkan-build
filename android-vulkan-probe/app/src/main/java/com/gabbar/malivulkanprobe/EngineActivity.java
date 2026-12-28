@@ -421,7 +421,7 @@ public final class EngineActivity extends Activity {
 
         @JavascriptInterface
         public void stopService() {
-            runOnUiThread(() -> stopService(new Intent(
+            runOnUiThread(() -> EngineActivity.this.stopService(new Intent(
                     EngineActivity.this, ProbeService.class)));
         }
 
