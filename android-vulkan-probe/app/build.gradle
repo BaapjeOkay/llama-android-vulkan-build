@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.gabbar.malivulkanprobe'
+    compileSdk 35
+    buildToolsVersion '35.0.0'
+
+    def ndkDir = System.getenv('ANDROID_NDK')
+    if (ndkDir != null && !ndkDir.trim().isEmpty()) {
+        ndkPath ndkDir
+    }
+
+    defaultConfig {
+        applicationId 'com.gabbar.malivulkanprobe'
+        minSdk 28
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_static'
+                cppFlags '-std=c++17'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+    }
+}
